@@ -55,6 +55,7 @@ public class MainActivity extends Activity {
     private static final int REQ_MANAGE_STORAGE = 1003;
     private static final int REQ_IMPORT_MAP = 1004;
     private static final int REQ_IMPORT_MOD = 1005;
+    private static final int REQ_INSTALL_PERMISSION = 1006;
 
     private static final int TAB_HOME = 0;
     private static final int TAB_INSTALL = 1;
@@ -87,6 +88,7 @@ public class MainActivity extends Activity {
     private LinksRepo.ReleaseInfo latestRelease;
     private int releaseSeq = 0;
     private boolean releaseBusy = false;
+    private File lastOutputApk;
     private int homeSeq = 0;
     private int linksSeq = 0;
     private int connSeq = 0;
@@ -671,7 +673,13 @@ public class MainActivity extends Activity {
             @Override public void onClick(View v) { runInstall(); }
         });
         card.addView(go);
-        CardUi.margin(go, this, 18, 14, 18, 18);
+        CardUi.margin(go, this, 18, 14, 18, 12);
+        TextView installBtn = CardUi.button(this, L10n.s("安装产物", "Install output"), false);
+        installBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { installOutput(); }
+        });
+        card.addView(installBtn);
+        CardUi.margin(installBtn, this, 18, 0, 18, 18);
         col.addView(card, CardUi.cardLp(this));
 
         LinearLayout logCard = CardUi.card(this);
@@ -712,6 +720,8 @@ public class MainActivity extends Activity {
                             return;
                         }
                         latestRelease = info;
+                        getSharedPreferences("mgctoolbox", MODE_PRIVATE).edit()
+                                .putString("last_release_tag", info.tag).apply();
                         relVersion.setTextColor(CardUi.ACCENT);
                         relVersion.setText(info.tag);
                         relDetail.setTextColor(CardUi.SUB);
@@ -794,6 +804,74 @@ public class MainActivity extends Activity {
         });
     }
 
+    private String latestReleaseTag() {
+        if (latestRelease != null && latestRelease.tag != null && latestRelease.tag.length() > 0) {
+            return latestRelease.tag;
+        }
+        String t = getSharedPreferences("mgctoolbox", MODE_PRIVATE).getString("last_release_tag", "");
+        return t == null ? "" : t;
+    }
+
+    /** 清空上一次的产物，避免重复生成/残留旧安装包。 */
+    private void clearOutputDir(File dir) {
+        if (dir == null) return;
+        File[] files = dir.listFiles();
+        if (files == null) return;
+        for (File f : files) {
+            deleteRecursive(f);
+        }
+    }
+
+    /** 直接调用系统安装器安装 outputs/ 里最新的产物 APK。 */
+    private void installOutput() {
+        if (!hasManageStorage()) {
+            Toast.makeText(this, L10n.s("请先授予「所有文件访问权限」",
+                    "Please grant All files access first"), Toast.LENGTH_LONG).show();
+            ensurePermission();
+            return;
+        }
+        String tag = latestReleaseTag();
+        File target = lastOutputApk;
+        if (target == null && tag.length() > 0) {
+            target = new File(outputDir(), "MGCModpack-" + tag + ".apk");
+        }
+        if (target == null || !target.exists() || !target.isFile()) {
+            Toast.makeText(this, L10n.s("还没有可安装的产物，请先「开始合成并签名」",
+                    "No output APK yet, build first"), Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
+            new AlertDialog.Builder(this)
+                    .setTitle(L10n.s("需要安装权限", "Install permission required"))
+                    .setMessage(L10n.s("请允许本应用安装未知应用，然后再次点击「安装产物」。",
+                            "Please allow installing unknown apps, then tap Install output again."))
+                    .setPositiveButton(L10n.s("去设置", "Settings"), new DialogInterface.OnClickListener() {
+                        @Override public void onClick(DialogInterface d, int w) {
+                            try {
+                                Intent i = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                        Uri.parse("package:" + getPackageName()));
+                                startActivityForResult(i, REQ_INSTALL_PERMISSION);
+                            } catch (Exception e) {
+                                Toast.makeText(MainActivity.this, e.getMessage(), Toast.LENGTH_LONG).show();
+                            }
+                        }
+                    })
+                    .setNegativeButton(L10n.s("取消", "Cancel"), null)
+                    .show();
+            return;
+        }
+        try {
+            Uri uri = ApkProvider.uriFor(this, target);
+            Intent i = new Intent(Intent.ACTION_VIEW);
+            i.setDataAndType(uri, "application/vnd.android.package-archive");
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        } catch (Exception e) {
+            Toast.makeText(this, L10n.s("打开安装器失败: ", "Failed to open installer: ") + e.getMessage(),
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
     private void runInstall() {
         if (!hasManageStorage()) {
             Toast.makeText(this, L10n.s("请先授予「所有文件访问权限」",
@@ -806,10 +884,19 @@ public class MainActivity extends Activity {
                     "Pick both the base APK and the patch zip first"), Toast.LENGTH_SHORT).show();
             return;
         }
+        final String tag = latestReleaseTag();
+        if (tag.length() == 0) {
+            Toast.makeText(this, L10n.s("尚未获取到最新 Release 版本，请稍后重试",
+                    "Latest release version not loaded yet, please try again"), Toast.LENGTH_LONG).show();
+            fetchLatestRelease();
+            return;
+        }
         final File outDir = outputDir();
+        clearOutputDir(outDir);
         outDir.mkdirs();
-        String stamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
-        final File outApk = new File(outDir, "MGCModpack-" + stamp + ".apk");
+        // ★ 产物文件名跟随最新 Release 版本（如 MGCModpack-1.28.0-beta.5(159).apk）；每次生成前清空旧产物
+        final File outApk = new File(outDir, "MGCModpack-" + tag + ".apk");
+        lastOutputApk = null;
         final ProgressDialog pd = new ProgressDialog(this);
         pd.setMessage(L10n.s("正在合并并签名…", "Merging & signing…"));
         pd.setIndeterminate(false);
@@ -835,6 +922,7 @@ public class MainActivity extends Activity {
                 ui.post(new Runnable() {
                     @Override public void run() {
                         if (pd.isShowing()) pd.dismiss();
+                        if (result.ok) lastOutputApk = outApk;
                         if (installLog != null) installLog.setText(result.message);
                         Toast.makeText(MainActivity.this, result.ok
                                         ? L10n.s("已输出: ", "Saved: ") + result.outPath
