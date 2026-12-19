@@ -110,6 +110,7 @@ public class MainActivity extends Activity {
         rootView.setOrientation(LinearLayout.VERTICAL);
         rootView.setBackgroundColor(CardUi.BG);
         applySystemBars();
+        migrateToolboxDirs();
         setupRoot();
     }
 
@@ -239,8 +240,36 @@ public class MainActivity extends Activity {
         return new File(Environment.getExternalStorageDirectory(), "MGCModpack");
     }
 
+    /** 工具箱产物目录：MGCModpack/Toolbox/（全部英文子目录）。 */
+    private File toolboxDir() {
+        return new File(dataRoot(), "Toolbox");
+    }
+
     private File downloadDir() {
-        return new File(dataRoot(), "Toolbox/Downloads");
+        return new File(toolboxDir(), "downloads");
+    }
+
+    private File outputDir() {
+        return new File(toolboxDir(), "outputs");
+    }
+
+    /** 旧版中文/大小写目录迁移：输出 → Toolbox/outputs，Toolbox/Downloads → Toolbox/downloads。 */
+    private void migrateToolboxDirs() {
+        try {
+            File oldOut = new File(dataRoot(), "输出");
+            File newOut = outputDir();
+            if (oldOut.isDirectory() && !newOut.exists()) {
+                newOut.getParentFile().mkdirs();
+                if (!oldOut.renameTo(newOut)) {
+                    // 重命名失败就保留旧目录，后续新产物仍写新目录
+                }
+            }
+            File oldDl = new File(toolboxDir(), "Downloads");
+            File newDl = downloadDir();
+            if (oldDl.isDirectory() && !newDl.exists()) oldDl.renameTo(newDl);
+        } catch (Throwable ignored) {
+            // 迁移失败不影响新目录使用
+        }
     }
 
     // ── 底部导航 ──────────────────────────────────────────────────
@@ -750,8 +779,8 @@ public class MainActivity extends Activity {
                             relBtn.setText(L10n.s("已下载并选中", "Downloaded & selected"));
                             relDetail.setTextColor(CardUi.SUB);
                             relDetail.setText((patchZip == null ? "" : patchZip.getName() + "  ·  ")
-                                    + L10n.s("已保存到 Toolbox/Downloads，并已填入下方补丁 zip",
-                                    "Saved to Toolbox/Downloads and set as patch zip below"));
+                                    + L10n.s("已保存到 Toolbox/downloads，并已填入下方补丁 zip",
+                                    "Saved to Toolbox/downloads and set as patch zip below"));
                         } else {
                             relBtn.setBackground(CardUi.roundStroke(MainActivity.this,
                                     CardUi.SOFT, 0xFFE4E7EB, 14));
@@ -777,7 +806,7 @@ public class MainActivity extends Activity {
                     "Pick both the base APK and the patch zip first"), Toast.LENGTH_SHORT).show();
             return;
         }
-        final File outDir = new File(dataRoot(), "输出");
+        final File outDir = outputDir();
         outDir.mkdirs();
         String stamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
         final File outApk = new File(outDir, "MGCModpack-" + stamp + ".apk");
@@ -1509,7 +1538,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** 直链下载：按键背景作为从左到右的冰蓝进度条，下载保存到 Toolbox/Downloads。 */
+    /** 直链下载：按键背景作为从左到右的冰蓝进度条，下载保存到 Toolbox/downloads。 */
     private void startDirectDownload(final String url, final TextView btn, final ProgressBg bg) {
         if (!hasManageStorage()) {
             Toast.makeText(this, L10n.s("请先授予「所有文件访问权限」",
@@ -1745,7 +1774,7 @@ public class MainActivity extends Activity {
                 + (ok ? L10n.s("已授予 ✓", "Granted ✓") : L10n.s("未授予 ✗", "Not granted ✗")));
         pathState.setText(L10n.s("数据根: ", "Data root: ") + dataRoot().getAbsolutePath()
                 + "\n" + L10n.s("输出目录: ", "Output dir: ")
-                + new File(dataRoot(), "输出").getAbsolutePath()
+                + outputDir().getAbsolutePath()
                 + "\n" + L10n.s("版本: 1.0 · 签名: mgc-test", "Version: 1.0 · Signing: mgc-test"));
     }
 
