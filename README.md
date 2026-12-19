@@ -2,12 +2,15 @@
 
 一个装在 Android 手机上的工具箱，用于：
 
-- **安装**：把「1.9.2 原版 APK」和「MGCModpack 补丁 zip」在手机上合成，替换 APK 内的文件并用指定密钥签名，输出一个新的安装包（**每次输出新文件，不覆盖旧包、不改动原版**）。
-- **地图**：列出已安装的 `.mappack` 整包和文件夹地图，逐个开关。
-- **Mod**：列出已安装的 `.modpack` 整包和文件夹 Mod，逐个开关。
-- **设置**：申请「所有文件访问权限」（`MANAGE_EXTERNAL_STORAGE`），以便直接读写内部存储根目录的 `MGCModpack` 文件夹。
+- **主页**：显示 MGCModpack 最新版本（GitHub Pages）、GitHub Pages 连接状态（每分钟自动刷新，可点击手动刷新）、设备型号 / 屏幕分辨率 / 刷新率 / ABI / SoC / Android 版本与内核版本。
+- **安装**：顶部自动读取 GitHub Releases 最新版本并一键下载最新补丁 zip（冰蓝进度条）；选择「1.9.2 原版 APK」和「MGCModpack 补丁 zip」在手机上合成，替换 APK 内的文件并用指定密钥签名，输出一个新的安装包（**每次输出新文件，不覆盖旧包、不改动原版**）。
+- **地图 / Mod**：本地地图 / 本地模组页支持顶部大圆角按键导入 `.mappack` / `.modpack`、长按多选删除；地图包与模组包开关独立，只有文件夹地图互斥；云端页从 GitHub Pages 拉取链接列表，直链直接下载（冰蓝进度条），外链用系统浏览器打开。
+- **设置**：「文件」子页申请「所有文件访问权限」（`MANAGE_EXTERNAL_STORAGE`）并查看路径；「语言」子页支持跟随系统 / 简体中文 / English（非中文系统语言回落英文）。
 
-预编译安装包在 [`apk/MGCToolbox.apk`](apk/MGCToolbox.apk)，直接安装即可。
+## 下载
+
+- **GitHub Releases**：<https://github.com/aWinHimOP/MGCModpack-Toolbox/releases/latest>（最新 `MGCToolbox-1.1.apk`）
+- 仓库内预编译包：[`apk/MGCToolbox.apk`](apk/MGCToolbox.apk)（与 Releases 同一版本，直接安装即可）
 
 ## 许可证与依赖
 

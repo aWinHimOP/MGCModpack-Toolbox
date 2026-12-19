@@ -1,18 +1,25 @@
 package com.weihe.mgctoolbox;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.ProgressDialog;
-import android.content.Context;
+import android.content.DialogInterface;
 import android.content.Intent;
+import android.database.Cursor;
+import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.view.Gravity;
 import android.view.View;
+import android.view.Window;
+import android.view.WindowManager;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -23,64 +30,182 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.Date;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 /**
- * MGCModpack 工具箱 —— 参考「唯呵の星链」代码拼 UI（CardUi + 底部四 tab）。
- * 安装：选原版 APK + 补丁 zip → 端上 apksig 签名 → 输出 APK。
- * 地图 / Mod：浏览 /sdcard/MGCModpack 下的 Maps / Mods。
- * 设置：全文件权限状态、路径、关于。
+ * MGCModpack 工具箱 —— UI 参考「唯呵の星链」浅色卡片风。
+ *
+ * 2026-12-19 改版 3：
+ *   · 新增主页：MGCModpack 最新版本、手机指令集/SoC、Android 版本、内核版本；
+ *   · 顶部大标题「MGCModpack工具箱」只出现在主页，其余页面各自显示页面标题；
+ *   · 云端地图 / 云端模组改为从 GitHub Pages 拉取链接列表并展示，
+ *     直链条目点击直接下载（冰蓝进度条背景），外链用系统默认浏览器打开；
+ *     本地地图 / 模组支持长按多选与删除；
+ *   · 移除独立文件管理器，本地地图 / 模组页顶部加一个大圆角「导入文件」按键。
  */
 public class MainActivity extends Activity {
     private static final int REQ_BASE_APK = 1001;
     private static final int REQ_PATCH_ZIP = 1002;
     private static final int REQ_MANAGE_STORAGE = 1003;
+    private static final int REQ_IMPORT_MAP = 1004;
+    private static final int REQ_IMPORT_MOD = 1005;
 
-    private static final int TAB_INSTALL = 0;
-    private static final int TAB_MAP = 1;
-    private static final int TAB_MOD = 2;
-    private static final int TAB_SETTINGS = 3;
+    private static final int TAB_HOME = 0;
+    private static final int TAB_INSTALL = 1;
+    private static final int TAB_MAP = 2;
+    private static final int TAB_MOD = 3;
+    private static final int TAB_SETTINGS = 4;
+    private static final int TAB_COUNT = 5;
+
+    private static final int SUB_INDEX = 0;
+    private static final int SUB_LOCAL = 1;
+    private static final int SUB_CLOUD = 2;
 
     private LinearLayout rootView;
-    private LinearLayout content;
-    private final LinearLayout[] tabs = new LinearLayout[4];
-    private int tab = TAB_INSTALL;
+    private FrameLayout content;
+    private final LinearLayout[] tabs = new LinearLayout[TAB_COUNT];
+    private int tab = TAB_HOME;
+    private int packSub = SUB_INDEX;
+    private int settingsSub = 0;
 
     private File baseApk;
     private File patchZip;
     private TextView baseApkLabel, patchZipLabel, installLog;
     private TextView permState, pathState;
-    private LinearLayout mapList, modList;
+    private LinearLayout mapList, modList, cloudList;
+    private TextView cloudStatus;
+    private TextView homeVersion;
+    private TextView connStatus, connDetail;
+    private TextView relVersion, relDetail, relBtn;
+    private ProgressBg relBg;
+    private LinksRepo.ReleaseInfo latestRelease;
+    private int releaseSeq = 0;
+    private boolean releaseBusy = false;
+    private int homeSeq = 0;
+    private int linksSeq = 0;
+    private int connSeq = 0;
+    private boolean connChecking = false;
+    /** 本地地图/模组长按多选状态。 */
+    private boolean selectMode = false;
+    private final List<String> selectedPaths = new ArrayList<String>();
     private final Handler ui = new Handler(Looper.getMainLooper());
+    private final Runnable connTicker = new Runnable() {
+        @Override public void run() {
+            if (tab == TAB_HOME && connStatus != null) checkConnection();
+            ui.postDelayed(this, 60000);
+        }
+    };
 
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
+        L10n.init(this);
         rootView = new LinearLayout(this);
         rootView.setOrientation(LinearLayout.VERTICAL);
         rootView.setBackgroundColor(CardUi.BG);
+        applySystemBars();
+        setupRoot();
+    }
 
-        // 顶部大标题栏
-        rootView.addView(buildHeader());
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+    }
 
-        content = new LinearLayout(this);
-        content.setOrientation(LinearLayout.VERTICAL);
+    private void rebuildAll() {
+        L10n.init(this);
+        selectMode = false;
+        selectedPaths.clear();
+        homeSeq++;
+        linksSeq++;
+        connSeq++;
+        connChecking = false;
+        releaseSeq++;
+        releaseBusy = false;
+        latestRelease = null;
+        relVersion = null;
+        relDetail = null;
+        relBtn = null;
+        relBg = null;
+        mapList = null;
+        modList = null;
+        cloudList = null;
+        cloudStatus = null;
+        homeVersion = null;
+        connStatus = null;
+        connDetail = null;
+        baseApkLabel = null;
+        patchZipLabel = null;
+        installLog = null;
+        permState = null;
+        pathState = null;
+        rootView.removeAllViews();
+        setupRoot();
+    }
+
+    private void setupRoot() {
+        content = new FrameLayout(this);
         rootView.addView(content, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
         rootView.addView(buildNav());
         setContentView(rootView);
-
-        ensurePermission();
-        selectTab(TAB_INSTALL);
+        selectTab(tab);
     }
 
     @Override
     protected void onResume() {
         super.onResume();
-        if (tab == TAB_SETTINGS) renderSettings();
+        if (tab == TAB_SETTINGS && settingsSub == 2) renderSettings();
+        ui.removeCallbacks(connTicker);
+        ui.postDelayed(connTicker, 60000);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        ui.removeCallbacks(connTicker);
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (tab == TAB_SETTINGS && settingsSub != 0) {
+            settingsSub = 0;
+            renderContent();
+            return;
+        }
+        if ((tab == TAB_MAP || tab == TAB_MOD) && packSub == SUB_LOCAL && selectMode) {
+            selectMode = false;
+            selectedPaths.clear();
+            renderContent();
+            return;
+        }
+        if ((tab == TAB_MAP || tab == TAB_MOD) && packSub != SUB_INDEX) {
+            packSub = SUB_INDEX;
+            renderContent();
+            return;
+        }
+        super.onBackPressed();
+    }
+
+    private void applySystemBars() {
+        try {
+            Window win = getWindow();
+            win.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+            win.setStatusBarColor(CardUi.BG);
+            win.setNavigationBarColor(0xFFFFFFFF);
+            int flags = win.getDecorView().getSystemUiVisibility();
+            if (Build.VERSION.SDK_INT >= 23) flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+            if (Build.VERSION.SDK_INT >= 26) flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            win.getDecorView().setSystemUiVisibility(flags);
+        } catch (Throwable ignored) {
+            // 系统栏着色失败不影响界面
+        }
     }
 
     // ── 权限 ──────────────────────────────────────────────────────
@@ -114,66 +239,377 @@ public class MainActivity extends Activity {
         return new File(Environment.getExternalStorageDirectory(), "MGCModpack");
     }
 
-    // ── 顶部大标题（融入页面背景，无白底/无图标/无副标题）─────────
-    private View buildHeader() {
-        TextView main = CardUi.text(this, "MGCModpack工具箱", 22, CardUi.TEXT, true);
-        // 左 22dp = 内容列 18dp + pageTitle 自身 4dp，与下方「安装/地图」标题平齐
-        main.setPadding(CardUi.dp(this, 22), CardUi.dp(this, 18),
-                CardUi.dp(this, 18), CardUi.dp(this, 10));
-        return main;
+    private File downloadDir() {
+        return new File(dataRoot(), "Toolbox/Downloads");
     }
 
     // ── 底部导航 ──────────────────────────────────────────────────
     private View buildNav() {
-        LinearLayout bar = new LinearLayout(this);
-        bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setBackgroundColor(0xFFFFFFFF);
-        bar.setPadding(0, CardUi.dp(this, 8), 0, CardUi.dp(this, 10));
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        View bar = new View(this);
+        bar.setBackgroundColor(CardUi.LINE);
+        wrap.addView(bar, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, Math.max(1, CardUi.dp(this, 1))));
 
-        tabs[TAB_INSTALL] = CardUi.navItem(this, Icons.HOME, "安装");
-        tabs[TAB_MAP] = CardUi.navItem(this, Icons.LIST, "地图");
-        tabs[TAB_MOD] = CardUi.navItem(this, Icons.GRID, "Mod");
-        tabs[TAB_SETTINGS] = CardUi.navItem(this, Icons.SLIDERS, "设置");
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setBackgroundColor(0xFFFFFFFF);
+        row.setPadding(CardUi.dp(this, 6), CardUi.dp(this, 6),
+                CardUi.dp(this, 6), CardUi.dp(this, 8));
+
+        tabs[TAB_HOME] = CardUi.navItem(this, Icons.HOME, L10n.s("主页", "Home"));
+        tabs[TAB_INSTALL] = CardUi.navItem(this, Icons.DOWNLOAD, L10n.s("安装", "Install"));
+        tabs[TAB_MAP] = CardUi.navItem(this, Icons.LIST, L10n.s("地图", "Maps"));
+        tabs[TAB_MOD] = CardUi.navItem(this, Icons.GRID, L10n.s("Mod", "Mods"));
+        tabs[TAB_SETTINGS] = CardUi.navItem(this, Icons.SLIDERS, L10n.s("设置", "Settings"));
 
         for (int i = 0; i < tabs.length; i++) {
             final int idx = i;
             tabs[i].setOnClickListener(new View.OnClickListener() {
-                @Override public void onClick(View v) { selectTab(idx); }
+                @Override public void onClick(View v) {
+                    if (tab == idx) {
+                        if (idx == TAB_MAP || idx == TAB_MOD) packSub = SUB_INDEX;
+                        if (idx == TAB_SETTINGS) settingsSub = 0;
+                    }
+                    selectTab(idx);
+                }
             });
-            bar.addView(tabs[i], new LinearLayout.LayoutParams(0,
+            row.addView(tabs[i], new LinearLayout.LayoutParams(0,
                     LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         }
-        return bar;
+        wrap.addView(row);
+        return wrap;
     }
 
     private void selectTab(int t) {
         tab = t;
+        packSub = SUB_INDEX;
+        settingsSub = 0;
         for (int i = 0; i < tabs.length; i++) CardUi.styleNav(tabs[i], i == tab);
+        renderContent();
+    }
+
+    private void renderContent() {
+        homeSeq++;
+        linksSeq++;
+        connSeq++;
+        connChecking = false;
+        releaseSeq++;
+        releaseBusy = false;
+        latestRelease = null;
+        relVersion = null;
+        relDetail = null;
+        relBtn = null;
+        relBg = null;
+        mapList = null;
+        modList = null;
+        cloudList = null;
+        cloudStatus = null;
+        homeVersion = null;
+        connStatus = null;
+        connDetail = null;
+        if (!((tab == TAB_MAP || tab == TAB_MOD) && packSub == SUB_LOCAL)) {
+            selectMode = false;
+            selectedPaths.clear();
+        }
         content.removeAllViews();
+
         ScrollView sv = new ScrollView(this);
+        sv.setBackgroundColor(CardUi.BG);
+        sv.setVerticalScrollBarEnabled(false);
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
-        col.setPadding(CardUi.dp(this, 18), CardUi.dp(this, 16),
+        col.setPadding(CardUi.dp(this, 18), CardUi.dp(this, 12),
                 CardUi.dp(this, 18), CardUi.dp(this, 24));
 
-        if (tab == TAB_INSTALL) buildInstall(col);
-        else if (tab == TAB_MAP) buildPackBrowser(col, false);
-        else if (tab == TAB_MOD) buildPackBrowser(col, true);
+        if (tab == TAB_HOME) buildHome(col);
+        else if (tab == TAB_INSTALL) buildInstall(col);
+        else if (tab == TAB_MAP || tab == TAB_MOD) buildPackTab(col, tab == TAB_MOD);
         else buildSettings(col);
 
         sv.addView(col, new ScrollView.LayoutParams(ScrollView.LayoutParams.MATCH_PARENT,
                 ScrollView.LayoutParams.WRAP_CONTENT));
-        content.addView(sv, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        content.addView(sv, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+    }
+
+    /** 子页头部：返回箭头 + 标题（参考星链 detailBox）。 */
+    private LinearLayout buildSubHeader(String title, final Runnable onBack) {
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.setPadding(0, 0, 0, CardUi.dp(this, 14));
+
+        FrameLayout back = new FrameLayout(this);
+        back.setClickable(true);
+        back.setFocusable(true);
+        back.setBackground(CardUi.tapBg(this, 22f));
+        IconView bi = new IconView(this, Icons.BACK, CardUi.TEXT);
+        bi.setBoxRatio(0.78f);
+        FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(
+                CardUi.dp(this, 26), CardUi.dp(this, 26));
+        blp.gravity = Gravity.CENTER;
+        back.addView(bi, blp);
+        back.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (onBack != null) onBack.run();
+            }
+        });
+        head.addView(back, new LinearLayout.LayoutParams(
+                CardUi.dp(this, 44), CardUi.dp(this, 44)));
+
+        TextView t = CardUi.text(this, title, 24, CardUi.TEXT, true);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        tlp.leftMargin = CardUi.dp(this, 4);
+        head.addView(t, tlp);
+        return head;
+    }
+
+    // ── 主页 ──────────────────────────────────────────────────────
+    private void buildHome(LinearLayout col) {
+        col.addView(CardUi.pageTitle(this, L10n.s("MGCModpack工具箱", "MGCModpack Toolbox")));
+
+        // 最新版本卡
+        LinearLayout verCard = CardUi.card(this);
+        TextView cap = CardUi.text(this, L10n.s("MGCModpack 最新版本", "Latest MGCModpack version"),
+                12, CardUi.FAINT, true);
+        verCard.addView(cap);
+        CardUi.margin(cap, this, 18, 16, 18, 0);
+        homeVersion = CardUi.text(this, L10n.s("获取中…", "Loading…"), 26, CardUi.ACCENT, true);
+        verCard.addView(homeVersion);
+        CardUi.margin(homeVersion, this, 18, 8, 18, 0);
+        TextView src = CardUi.text(this,
+                L10n.s("来自 GitHub Pages 发布站点", "From GitHub Pages release site"),
+                11.5f, CardUi.FAINT, false);
+        verCard.addView(src);
+        CardUi.margin(src, this, 18, 6, 18, 16);
+        col.addView(verCard, CardUi.cardLp(this));
+        fetchLatestVersion();
+
+        // GitHub Pages 连接状态卡（独立卡片，点击立即刷新；每 1 分钟自动刷新）
+        LinearLayout connCard = CardUi.card(this);
+        connCard.setClickable(true);
+        connCard.setFocusable(true);
+        connCard.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { checkConnection(); }
+        });
+        LinearLayout connHead = new LinearLayout(this);
+        connHead.setOrientation(LinearLayout.HORIZONTAL);
+        connHead.setGravity(Gravity.CENTER_VERTICAL);
+        TextView connCap = CardUi.text(this,
+                L10n.s("GitHub Pages 连接", "GitHub Pages connection"),
+                12, CardUi.FAINT, true);
+        connHead.addView(connCap, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        TextView connHint = CardUi.text(this, L10n.s("点击刷新", "Tap to refresh"),
+                11.5f, CardUi.ACCENT, false);
+        connHead.addView(connHint);
+        connCard.addView(connHead);
+        CardUi.margin(connHead, this, 18, 16, 18, 0);
+        connStatus = CardUi.text(this, L10n.s("检测中…", "Checking…"), 22, CardUi.ACCENT, true);
+        connCard.addView(connStatus);
+        CardUi.margin(connStatus, this, 18, 8, 18, 0);
+        connDetail = CardUi.text(this,
+                L10n.s("正在连接 GitHub Pages…", "Connecting to GitHub Pages…"),
+                12.5f, CardUi.SUB, false);
+        connDetail.setLineSpacing(CardUi.dp(this, 2), 1f);
+        connCard.addView(connDetail);
+        CardUi.margin(connDetail, this, 18, 6, 18, 16);
+        col.addView(connCard, CardUi.cardLp(this));
+        checkConnection();
+
+        // 设备信息卡
+        LinearLayout devCard = CardUi.card(this);
+        String model = (Build.MANUFACTURER + " " + Build.MODEL).trim();
+        devCard.addView(CardUi.row(this, Icons.PHONE,
+                L10n.s("设备型号", "Device model"), model, false, null));
+        devCard.addView(CardUi.divider(this));
+        android.util.DisplayMetrics dm = new android.util.DisplayMetrics();
+        android.view.Display disp = getWindowManager().getDefaultDisplay();
+        disp.getRealMetrics(dm);
+        devCard.addView(CardUi.row(this, Icons.MONITOR,
+                L10n.s("屏幕分辨率", "Screen resolution"),
+                dm.widthPixels + " × " + dm.heightPixels, false, null));
+        devCard.addView(CardUi.divider(this));
+        float hz = 0f;
+        try {
+            hz = disp.getRefreshRate();
+            if (hz <= 0f) hz = disp.getMode().getRefreshRate();
+        } catch (Throwable ignored) {
+            // 个别设备取不到刷新率就显示未知
+        }
+        String hzText = hz > 0f ? String.format(Locale.US, "%.1f Hz", hz) : "—";
+        devCard.addView(CardUi.row(this, Icons.CLOCK,
+                L10n.s("屏幕刷新率", "Refresh rate"), hzText, false, null));
+        devCard.addView(CardUi.divider(this));
+        String abi = joinAbis();
+        devCard.addView(CardUi.row(this, Icons.CHIP,
+                L10n.s("支持指令集 (ABI)", "Supported ABIs"), abi, false, null));
+        devCard.addView(CardUi.divider(this));
+        devCard.addView(CardUi.row(this, Icons.PHONE,
+                L10n.s("SoC 信息", "SoC"), socInfo(), false, null));
+        devCard.addView(CardUi.divider(this));
+        devCard.addView(CardUi.row(this, Icons.INFO,
+                L10n.s("Android 系统版本", "Android version"),
+                Build.VERSION.RELEASE + "  ·  API " + Build.VERSION.SDK_INT, false, null));
+        devCard.addView(CardUi.divider(this));
+        String kernel = System.getProperty("os.version");
+        if (kernel == null || kernel.length() == 0) kernel = "—";
+        devCard.addView(CardUi.row(this, Icons.CLOCK,
+                L10n.s("Android 内核版本", "Android kernel"), kernel, false, null));
+        col.addView(devCard, CardUi.cardLp(this));
+    }
+
+    /** 测试 GitHub Pages 连接：成功显示延迟和时间，失败显示错误；卡片点击可随时重测。 */
+    private void checkConnection() {
+        if (connStatus == null || connDetail == null) return;
+        if (connChecking) return;
+        connChecking = true;
+        final int seq = connSeq;
+        connStatus.setTextColor(CardUi.ACCENT);
+        connStatus.setText(L10n.s("检测中…", "Checking…"));
+        connDetail.setTextColor(CardUi.SUB);
+        connDetail.setText(L10n.s("正在连接 GitHub Pages…", "Connecting to GitHub Pages…"));
+        LinksRepo.checkSite(new LinksRepo.CheckCallback() {
+            @Override public void onDone(final boolean ok, final long ms, final String detail) {
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        if (seq != connSeq || connStatus == null) return;
+                        connChecking = false;
+                        String time = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date());
+                        if (ok) {
+                            connStatus.setTextColor(0xFF1A9E6B);
+                            connStatus.setText(L10n.s("已连接", "Connected"));
+                            connDetail.setTextColor(CardUi.SUB);
+                            connDetail.setText(L10n.s("延迟 ", "Latency ") + ms + " ms  ·  "
+                                    + L10n.s("更新于 ", "checked ") + time);
+                        } else {
+                            connStatus.setTextColor(CardUi.BAD);
+                            connStatus.setText(L10n.s("连接失败", "Connection failed"));
+                            connDetail.setTextColor(CardUi.BAD);
+                            connDetail.setText(ms + " ms  ·  " + detail);
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    private void fetchLatestVersion() {
+        if (homeVersion == null) return;
+        final int seq = homeSeq;
+        LinksRepo.fetchLatestVersion(new LinksRepo.TextCallback() {
+            @Override public void onDone(final String text, final String error) {
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        if (seq != homeSeq || homeVersion == null) return;
+                        if (text != null && text.length() > 0) {
+                            homeVersion.setTextColor(CardUi.ACCENT);
+                            homeVersion.setText(text);
+                        } else {
+                            homeVersion.setTextColor(CardUi.BAD);
+                            homeVersion.setText(L10n.s("获取失败", "Failed"));
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    private String joinAbis() {
+        String[] abis = Build.SUPPORTED_ABIS;
+        if (abis == null || abis.length == 0) return "—";
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < abis.length; i++) {
+            if (i > 0) sb.append(", ");
+            sb.append(abis[i]);
+        }
+        return sb.toString();
+    }
+
+    private String socInfo() {
+        String manufacturer = "";
+        String model = "";
+        if (Build.VERSION.SDK_INT >= 31) {
+            try {
+                manufacturer = Build.SOC_MANUFACTURER == null ? "" : Build.SOC_MANUFACTURER;
+                model = Build.SOC_MODEL == null ? "" : Build.SOC_MODEL;
+            } catch (Throwable ignored) {
+                // 个别 ROM 的 SoC 字段异常时回退 hardware/board
+            }
+        }
+        String s = (manufacturer + " " + model).trim();
+        if (s.length() == 0 || "unknown".equalsIgnoreCase(s)) {
+            s = (Build.HARDWARE + " · " + Build.BOARD).trim();
+        }
+        return s;
     }
 
     // ── 安装 tab ──────────────────────────────────────────────────
     private void buildInstall(LinearLayout col) {
-        col.addView(CardUi.pageTitle(this, "安装"));
+        col.addView(CardUi.pageTitle(this, L10n.s("安装", "Install")));
+
+        // 顶部：GitHub Releases 最新版本 + 一键下载最新补丁 zip
+        LinearLayout relCard = CardUi.card(this);
+        relCard.setClickable(true);
+        relCard.setFocusable(true);
+        relCard.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { fetchLatestRelease(); }
+        });
+        LinearLayout relHead = new LinearLayout(this);
+        relHead.setOrientation(LinearLayout.HORIZONTAL);
+        relHead.setGravity(Gravity.CENTER_VERTICAL);
+        TextView relCap = CardUi.text(this,
+                L10n.s("GitHub Releases 最新版本", "Latest GitHub Releases version"),
+                12, CardUi.FAINT, true);
+        relHead.addView(relCap, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        TextView relHint = CardUi.text(this, L10n.s("点击刷新", "Tap to refresh"),
+                11.5f, CardUi.ACCENT, false);
+        relHead.addView(relHint);
+        relCard.addView(relHead);
+        CardUi.margin(relHead, this, 18, 16, 18, 0);
+        relVersion = CardUi.text(this, L10n.s("获取中…", "Loading…"), 24, CardUi.ACCENT, true);
+        relCard.addView(relVersion);
+        CardUi.margin(relVersion, this, 18, 8, 18, 0);
+        relDetail = CardUi.text(this,
+                L10n.s("正在获取最新 Release…", "Fetching latest release…"), 12.5f, CardUi.SUB, false);
+        relDetail.setLineSpacing(CardUi.dp(this, 2), 1f);
+        relCard.addView(relDetail);
+        CardUi.margin(relDetail, this, 18, 6, 18, 0);
+        relBg = new ProgressBg(CardUi.dp(this, 14),
+                0xFFDDF2FB, 0xFF5BC8F0, 0xFFA6D9EF, CardUi.dp(this, 1));
+        relBtn = CardUi.text(this, L10n.s("获取中…", "Loading…"), 14, CardUi.FAINT, true);
+        relBtn.setGravity(Gravity.CENTER);
+        relBtn.setPadding(CardUi.dp(this, 16), CardUi.dp(this, 13),
+                CardUi.dp(this, 16), CardUi.dp(this, 13));
+        relBtn.setBackground(CardUi.roundStroke(this, CardUi.SOFT, 0xFFE4E7EB, 14));
+        relBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (latestRelease == null) {
+                    fetchLatestRelease();
+                    return;
+                }
+                if (releaseBusy) return;
+                startReleaseDownload();
+            }
+        });
+        relCard.addView(relBtn);
+        CardUi.margin(relBtn, this, 18, 14, 18, 16);
+        col.addView(relCard, CardUi.cardLp(this));
+        fetchLatestRelease();
+
         LinearLayout card = CardUi.card(this);
-        card.addView(CardUi.groupLabel(this, "1 · 选择原版 APK（如 1.9.2 原版）"));
-        baseApkLabel = CardUi.text(this, baseApk == null ? "未选择" : baseApk.getName(), 14, CardUi.SUB, false);
+        card.addView(CardUi.groupLabel(this, L10n.s("1 · 选择原版 APK（如 1.9.2 原版）",
+                "1 · Pick the original APK (e.g. 1.9.2)")));
+        baseApkLabel = CardUi.text(this, baseApk == null
+                ? L10n.s("未选择", "Not selected") : baseApk.getName(), 14, CardUi.SUB, false);
         card.addView(baseApkLabel);
-        TextView btnBase = CardUi.button(this, "选择原版 APK", false);
+        CardUi.margin(baseApkLabel, this, 18, 0, 18, 10);
+        TextView btnBase = CardUi.button(this, L10n.s("选择原版 APK", "Choose original APK"), false);
         btnBase.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 Intent i = new Intent(Intent.ACTION_GET_CONTENT);
@@ -182,11 +618,15 @@ public class MainActivity extends Activity {
             }
         });
         card.addView(btnBase);
-        card.addView(CardUi.divider(this));
-        card.addView(CardUi.groupLabel(this, "2 · 选择补丁 zip（GitHub 下载的 MGCModpack-*.zip）"));
-        patchZipLabel = CardUi.text(this, patchZip == null ? "未选择" : patchZip.getName(), 14, CardUi.SUB, false);
+        CardUi.margin(btnBase, this, 18, 4, 18, 14);
+        card.addView(CardUi.dividerInset(this));
+        card.addView(CardUi.groupLabel(this, L10n.s("2 · 选择补丁 zip（GitHub 下载的 MGCModpack-*.zip）",
+                "2 · Pick the patch zip (MGCModpack-*.zip)")));
+        patchZipLabel = CardUi.text(this, patchZip == null
+                ? L10n.s("未选择", "Not selected") : patchZip.getName(), 14, CardUi.SUB, false);
         card.addView(patchZipLabel);
-        TextView btnPatch = CardUi.button(this, "选择补丁 zip", false);
+        CardUi.margin(patchZipLabel, this, 18, 0, 18, 10);
+        TextView btnPatch = CardUi.button(this, L10n.s("选择补丁 zip", "Choose patch zip"), false);
         btnPatch.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 Intent i = new Intent(Intent.ACTION_GET_CONTENT);
@@ -195,38 +635,154 @@ public class MainActivity extends Activity {
             }
         });
         card.addView(btnPatch);
-        card.addView(CardUi.divider(this));
-        TextView go = CardUi.button(this, "开始合成并签名", true);
+        CardUi.margin(btnPatch, this, 18, 4, 18, 14);
+        card.addView(CardUi.dividerInset(this));
+        TextView go = CardUi.button(this, L10n.s("开始合成并签名", "Build & sign"), true);
         go.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { runInstall(); }
         });
         card.addView(go);
+        CardUi.margin(go, this, 18, 14, 18, 18);
         col.addView(card, CardUi.cardLp(this));
 
-        installLog = CardUi.mono(this, "等待操作…", 12, CardUi.SUB, false);
         LinearLayout logCard = CardUi.card(this);
-        logCard.addView(CardUi.groupLabel(this, "执行日志"));
+        logCard.addView(CardUi.groupLabel(this, L10n.s("执行日志", "Log")));
+        installLog = CardUi.mono(this, L10n.s("等待操作…", "Waiting…"), 12, CardUi.SUB, false);
+        installLog.setLineSpacing(CardUi.dp(this, 2), 1f);
         logCard.addView(installLog);
+        CardUi.margin(installLog, this, 18, 0, 18, 16);
         col.addView(logCard, CardUi.cardLp(this));
+    }
+
+    private void fetchLatestRelease() {
+        if (relVersion == null || relDetail == null || relBtn == null) return;
+        final int seq = ++releaseSeq;
+        releaseBusy = false;
+        latestRelease = null;
+        relVersion.setTextColor(CardUi.ACCENT);
+        relVersion.setText(L10n.s("获取中…", "Loading…"));
+        relDetail.setTextColor(CardUi.SUB);
+        relDetail.setText(L10n.s("正在获取最新 Release…", "Fetching latest release…"));
+        relBtn.setBackground(CardUi.roundStroke(this, CardUi.SOFT, 0xFFE4E7EB, 14));
+        relBtn.setTextColor(CardUi.FAINT);
+        relBtn.setText(L10n.s("获取中…", "Loading…"));
+        LinksRepo.fetchLatestRelease(new LinksRepo.ReleaseCallback() {
+            @Override public void onDone(final LinksRepo.ReleaseInfo info, final String error) {
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        if (seq != releaseSeq || relVersion == null || relBtn == null) return;
+                        if (error != null || info == null) {
+                            relVersion.setTextColor(CardUi.BAD);
+                            relVersion.setText(L10n.s("获取失败", "Failed"));
+                            relDetail.setTextColor(CardUi.BAD);
+                            relDetail.setText(error);
+                            relBtn.setBackground(CardUi.roundStroke(MainActivity.this,
+                                    CardUi.SOFT, 0xFFE4E7EB, 14));
+                            relBtn.setTextColor(CardUi.BAD);
+                            relBtn.setText(L10n.s("点击重试", "Tap to retry"));
+                            return;
+                        }
+                        latestRelease = info;
+                        relVersion.setTextColor(CardUi.ACCENT);
+                        relVersion.setText(info.tag);
+                        relDetail.setTextColor(CardUi.SUB);
+                        relDetail.setText(info.assetName + "  ·  " + fmtSize(info.assetSize)
+                                + "\n" + L10n.s("点击按键下载并自动选中为补丁 zip",
+                                "Tap the button to download and auto-select as patch zip"));
+                        relBg.setProgress(0f);
+                        relBtn.setBackground(relBg);
+                        relBtn.setTextColor(0xFF0B5577);
+                        relBtn.setText(L10n.s("下载最新补丁 zip", "Download latest patch zip"));
+                    }
+                });
+            }
+        });
+    }
+
+    private void startReleaseDownload() {
+        if (latestRelease == null || latestRelease.assetUrl.length() == 0) return;
+        if (!hasManageStorage()) {
+            Toast.makeText(this, L10n.s("请先授予「所有文件访问权限」",
+                    "Please grant All files access first"), Toast.LENGTH_LONG).show();
+            ensurePermission();
+            return;
+        }
+        final int seq = releaseSeq;
+        releaseBusy = true;
+        final File dir = downloadDir();
+        dir.mkdirs();
+        relBg.setProgress(0f);
+        relBtn.setBackground(relBg);
+        relBtn.setTextColor(0xFF0B5577);
+        relBtn.setText(L10n.s("下载 0%", "Download 0%"));
+        Toast.makeText(this, L10n.s("开始下载…", "Download started…"), Toast.LENGTH_SHORT).show();
+        PackDownloader.download(latestRelease.assetUrl, dir, new PackDownloader.Callback() {
+            @Override public void onProgress(final long done, final long total, final float fraction) {
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        if (seq != releaseSeq || relBtn == null) return;
+                        if (fraction >= 0f) {
+                            relBg.setProgress(fraction);
+                            relBtn.setText(L10n.s("下载 ", "Download ") + ((int) (fraction * 100)) + "%");
+                        } else {
+                            relBtn.setText(L10n.s("下载中…", "Downloading…"));
+                        }
+                    }
+                });
+            }
+
+            @Override public void onDone(final boolean ok, final String message, final String path) {
+                if (ok && path != null && path.length() > 0) {
+                    patchZip = new File(path);
+                }
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        if (ok && patchZip != null && patchZipLabel != null) {
+                            patchZipLabel.setText(patchZip.getName());
+                        }
+                        if (seq != releaseSeq || relBtn == null) return;
+                        releaseBusy = false;
+                        if (ok) {
+                            relBg.setProgress(1f);
+                            relBtn.setBackground(CardUi.roundStroke(MainActivity.this,
+                                    CardUi.ACCENT_SOFT, CardUi.ACCENT_LINE, 14));
+                            relBtn.setTextColor(CardUi.ACCENT);
+                            relBtn.setText(L10n.s("已下载并选中", "Downloaded & selected"));
+                            relDetail.setTextColor(CardUi.SUB);
+                            relDetail.setText((patchZip == null ? "" : patchZip.getName() + "  ·  ")
+                                    + L10n.s("已保存到 Toolbox/Downloads，并已填入下方补丁 zip",
+                                    "Saved to Toolbox/Downloads and set as patch zip below"));
+                        } else {
+                            relBtn.setBackground(CardUi.roundStroke(MainActivity.this,
+                                    CardUi.SOFT, 0xFFE4E7EB, 14));
+                            relBtn.setTextColor(CardUi.BAD);
+                            relBtn.setText(L10n.s("重试", "Retry"));
+                        }
+                        Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
+                    }
+                });
+            }
+        });
     }
 
     private void runInstall() {
         if (!hasManageStorage()) {
-            Toast.makeText(this, "请先授予「所有文件访问权限」", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, L10n.s("请先授予「所有文件访问权限」",
+                    "Please grant All files access first"), Toast.LENGTH_LONG).show();
             ensurePermission();
             return;
         }
         if (baseApk == null || patchZip == null) {
-            Toast.makeText(this, "请先选择原版 APK 和补丁 zip", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, L10n.s("请先选择原版 APK 和补丁 zip",
+                    "Pick both the base APK and the patch zip first"), Toast.LENGTH_SHORT).show();
             return;
         }
         final File outDir = new File(dataRoot(), "输出");
         outDir.mkdirs();
-        // ★ 每次打包复制出一个新文件，不覆盖旧包、更不改动原版 APK
         String stamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
         final File outApk = new File(outDir, "MGCModpack-" + stamp + ".apk");
         final ProgressDialog pd = new ProgressDialog(this);
-        pd.setMessage("正在合并并签名…");
+        pd.setMessage(L10n.s("正在合并并签名…", "Merging & signing…"));
         pd.setIndeterminate(false);
         pd.setMax(100);
         pd.setCancelable(false);
@@ -251,7 +807,9 @@ public class MainActivity extends Activity {
                     @Override public void run() {
                         if (pd.isShowing()) pd.dismiss();
                         if (installLog != null) installLog.setText(result.message);
-                        Toast.makeText(MainActivity.this, result.ok ? "已输出: " + result.outPath : result.message,
+                        Toast.makeText(MainActivity.this, result.ok
+                                        ? L10n.s("已输出: ", "Saved: ") + result.outPath
+                                        : result.message,
                                 Toast.LENGTH_LONG).show();
                     }
                 });
@@ -259,32 +817,147 @@ public class MainActivity extends Activity {
         }).start();
     }
 
-    // ── 地图 / Mod tab（已安装包列表 + 开关）──────────────────────
-    private void buildPackBrowser(LinearLayout col, final boolean isMod) {
-        col.addView(CardUi.pageTitle(this, isMod ? "Mod" : "地图"));
+    // ── 地图 / Mod tab：入口页 ──────────────────────────────────
+    private void buildPackTab(LinearLayout col, final boolean isMod) {
+        if (packSub == SUB_LOCAL) buildLocalPage(col, isMod);
+        else if (packSub == SUB_CLOUD) buildCloudPage(col, isMod);
+        else buildPackIndex(col, isMod);
+    }
+
+    private void buildPackIndex(LinearLayout col, final boolean isMod) {
+        col.addView(CardUi.pageTitle(this, isMod ? L10n.s("Mod", "Mods") : L10n.s("地图", "Maps")));
+        LinearLayout card = CardUi.card(this);
+        final String kindName = isMod ? L10n.s("模组", "mods") : L10n.s("地图", "maps");
+        LinearLayout rLocal = CardUi.row(this, Icons.FOLDER,
+                isMod ? L10n.s("本地模组", "Local mods") : L10n.s("本地地图", "Local maps"),
+                L10n.s("管理手机里已安装的 ", "Manage installed ") + kindName
+                        + L10n.s("（开关启用状态）", " (enable / disable)"),
+                true, new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        packSub = SUB_LOCAL;
+                        renderContent();
+                    }
+                });
+        card.addView(rLocal);
+        card.addView(CardUi.divider(this));
+        LinearLayout rCloud = CardUi.row(this, Icons.CLOUD,
+                isMod ? L10n.s("云端模组", "Cloud mods") : L10n.s("云端地图", "Cloud maps"),
+                L10n.s("从 GitHub Pages 拉取链接列表，在线下载 ", "Link list from GitHub Pages, download ")
+                        + kindName,
+                true, new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        packSub = SUB_CLOUD;
+                        renderContent();
+                    }
+                });
+        card.addView(rCloud);
+        col.addView(card, CardUi.cardLp(this));
+
+        TextView hint = CardUi.text(this,
+                isMod ? L10n.s("提示：模组开关互相独立；修改后需重新进入游戏生效。",
+                        "Mods can be toggled independently. Restart the game to apply.")
+                        : L10n.s("提示：只有文件夹地图互斥，开启一个会自动关闭其它文件夹地图；地图包开关互相独立。",
+                        "Only folder maps are mutually exclusive; map packages can be toggled independently."),
+                12, CardUi.FAINT, false);
+        hint.setLineSpacing(CardUi.dp(this, 2), 1f);
+        hint.setPadding(CardUi.dp(this, 6), CardUi.dp(this, 2),
+                CardUi.dp(this, 6), 0);
+        col.addView(hint);
+    }
+
+    // ── 本地地图 / 本地模组页 ────────────────────────────────────
+    private void buildLocalPage(LinearLayout col, final boolean isMod) {
+        col.addView(buildSubHeader(
+                isMod ? L10n.s("本地模组", "Local mods") : L10n.s("本地地图", "Local maps"),
+                new Runnable() {
+                    @Override public void run() {
+                        packSub = SUB_INDEX;
+                        renderContent();
+                    }
+                }));
 
         final String dirName = isMod ? "Mods" : "Maps";
         final String packExt = isMod ? ".modpack" : ".mappack";
         final String stateFile = isMod ? "Mods/ModpackState/ModpackState.xml"
                 : "Maps/MapPackState/MapPackState.xml";
 
-        // 卡片 1：整包（.modpack / .mappack）
+        if (selectMode) {
+            // 多选操作条
+            LinearLayout bar = new LinearLayout(this);
+            bar.setOrientation(LinearLayout.HORIZONTAL);
+            bar.setGravity(Gravity.CENTER_VERTICAL);
+            bar.setBackground(CardUi.round(this, CardUi.CARD, 20));
+            bar.setElevation(CardUi.dp(this, 1.5f));
+            bar.setPadding(CardUi.dp(this, 18), CardUi.dp(this, 10),
+                    CardUi.dp(this, 12), CardUi.dp(this, 10));
+            TextView count = CardUi.text(this,
+                    L10n.s("已选 ", "Selected ") + selectedPaths.size() + L10n.s(" 项", ""),
+                    15f, CardUi.TEXT, true);
+            bar.addView(count, new LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+            TextView btnAll = CardUi.smallButton(this, L10n.s("全选", "All"), false);
+            btnAll.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    selectAllInLocal(dirName, packExt);
+                }
+            });
+            bar.addView(btnAll);
+            TextView btnDel = CardUi.smallButton(this, L10n.s("删除", "Delete"), false);
+            btnDel.setTextColor(CardUi.BAD);
+            btnDel.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { confirmDeleteSelected(); }
+            });
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            dlp.leftMargin = CardUi.dp(this, 8);
+            bar.addView(btnDel, dlp);
+            TextView btnCancel = CardUi.smallButton(this, L10n.s("取消", "Cancel"), false);
+            btnCancel.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    selectMode = false;
+                    selectedPaths.clear();
+                    renderContent();
+                }
+            });
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            clp.leftMargin = CardUi.dp(this, 8);
+            bar.addView(btnCancel, clp);
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            blp.bottomMargin = CardUi.dp(this, 14);
+            col.addView(bar, blp);
+        } else {
+            // 顶部大圆角导入按键
+            TextView importBtn = CardUi.bigButton(this,
+                    isMod ? L10n.s("导入模组文件（.modpack）", "Import mod file (.modpack)")
+                            : L10n.s("导入地图文件（.mappack）", "Import map file (.mappack)"), true);
+            importBtn.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    startImportPicker(isMod);
+                }
+            });
+            LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            ilp.bottomMargin = CardUi.dp(this, 14);
+            col.addView(importBtn, ilp);
+        }
+
         LinearLayout packCard = CardUi.card(this);
-        packCard.addView(CardUi.groupLabel(this, "整包 (" + packExt + ")"));
+        packCard.addView(CardUi.groupLabel(this, L10n.s("整包 (", "Packages (") + packExt + ")"));
         mapList = new LinearLayout(this);
         mapList.setOrientation(LinearLayout.VERTICAL);
         packCard.addView(mapList);
         col.addView(packCard, CardUi.cardLp(this));
 
-        // 卡片 2：文件夹包（已解压的 mod / 文件夹地图）
         LinearLayout dirCard = CardUi.card(this);
-        dirCard.addView(CardUi.groupLabel(this, "文件夹包"));
+        dirCard.addView(CardUi.groupLabel(this, L10n.s("文件夹包", "Folder packs")));
         modList = new LinearLayout(this);
         modList.setOrientation(LinearLayout.VERTICAL);
         dirCard.addView(modList);
         col.addView(dirCard, CardUi.cardLp(this));
 
-        TextView refresh = CardUi.button(this, "刷新列表", false);
+        TextView refresh = CardUi.button(this, L10n.s("刷新列表", "Refresh"), false);
         refresh.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { renderPacks(isMod, dirName, packExt, stateFile); }
         });
@@ -293,21 +966,229 @@ public class MainActivity extends Activity {
         renderPacks(isMod, dirName, packExt, stateFile);
     }
 
-    private void renderPacks(final boolean isMod, String dirName, String packExt, String stateRel) {
+    private boolean isPackEntry(File f, String packExt) {
+        String name = f.getName();
+        String low = name.toLowerCase(Locale.US);
+        if (f.isFile() && low.endsWith(packExt)) return true;
+        if (f.isDirectory() && !name.equals("Cache") && !name.equals("DecryptedCache")
+                && !name.equals("ModpackState") && !name.equals("MapPackState")
+                && !name.equals("keys")) return true;
+        return false;
+    }
+
+    private void selectAllInLocal(String dirName, String packExt) {
+        File dir = new File(dataRoot(), dirName);
+        File[] files = dir.listFiles();
+        selectedPaths.clear();
+        if (files != null) {
+            for (File f : files) {
+                if (isPackEntry(f, packExt)) selectedPaths.add(f.getAbsolutePath());
+            }
+        }
+        renderContent();
+    }
+
+    private void toggleSelected(File f) {
+        String path = f.getAbsolutePath();
+        if (selectedPaths.contains(path)) selectedPaths.remove(path);
+        else selectedPaths.add(path);
+        if (selectedPaths.isEmpty()) selectMode = false;
+        renderContent();
+    }
+
+    private void confirmDeleteSelected() {
+        final List<File> targets = new ArrayList<File>();
+        for (String p : selectedPaths) {
+            File f = new File(p);
+            if (f.exists()) targets.add(f);
+        }
+        if (targets.isEmpty()) {
+            selectMode = false;
+            selectedPaths.clear();
+            renderContent();
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle(L10n.s("删除所选", "Delete selected"))
+                .setMessage(L10n.s("确定删除 ", "Delete ") + targets.size() + L10n.s(" 项？", " item(s)?"))
+                .setPositiveButton(L10n.s("删除", "Delete"), new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) {
+                        Toast.makeText(MainActivity.this, L10n.s("正在删除…", "Deleting…"),
+                                Toast.LENGTH_SHORT).show();
+                        final int[] fail = { 0 };
+                        new Thread(new Runnable() {
+                            public void run() {
+                                for (File f : targets) {
+                                    if (!deleteRecursive(f)) fail[0]++;
+                                }
+                                ui.post(new Runnable() {
+                                    public void run() {
+                                        Toast.makeText(MainActivity.this,
+                                                fail[0] == 0 ? L10n.s("已删除", "Deleted")
+                                                        : L10n.s("部分删除失败", "Some deletions failed"),
+                                                Toast.LENGTH_LONG).show();
+                                        selectMode = false;
+                                        selectedPaths.clear();
+                                        renderContent();
+                                    }
+                                });
+                            }
+                        }, "mgc-delete").start();
+                    }
+                })
+                .setNegativeButton(L10n.s("取消", "Cancel"), null)
+                .show();
+    }
+
+    private boolean deleteRecursive(File f) {
+        if (f.isDirectory()) {
+            File[] children = f.listFiles();
+            if (children != null) {
+                for (File c : children) {
+                    if (!deleteRecursive(c)) return false;
+                }
+            }
+        }
+        return f.delete();
+    }
+
+    private void startImportPicker(boolean isMod) {
+        if (!hasManageStorage()) {
+            Toast.makeText(this, L10n.s("请先授予「所有文件访问权限」",
+                    "Please grant All files access first"), Toast.LENGTH_LONG).show();
+            ensurePermission();
+            return;
+        }
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        startActivityForResult(i, isMod ? REQ_IMPORT_MOD : REQ_IMPORT_MAP);
+    }
+
+    private void handleImport(Uri uri, final boolean isMod) {
+        String name = displayName(uri);
+        if (name == null || name.length() == 0) {
+            Toast.makeText(this, L10n.s("无法读取文件名", "Cannot read file name"), Toast.LENGTH_LONG).show();
+            return;
+        }
+        String low = name.toLowerCase(Locale.US);
+        String needExt = isMod ? ".modpack" : ".mappack";
+        if (!low.endsWith(needExt)) {
+            Toast.makeText(this, L10n.s("请选择 ", "Please choose a ") + needExt
+                    + L10n.s(" 文件", " file"), Toast.LENGTH_LONG).show();
+            return;
+        }
+        final File destDir = new File(dataRoot(), isMod ? "Mods" : "Maps");
+        destDir.mkdirs();
+        final File dest = new File(destDir, name);
+        if (dest.exists()) {
+            new AlertDialog.Builder(this)
+                    .setTitle(L10n.s("目标已存在", "Already exists"))
+                    .setMessage(L10n.s("覆盖 ", "Overwrite ") + name + " ?")
+                    .setPositiveButton(L10n.s("覆盖", "Overwrite"), new DialogInterface.OnClickListener() {
+                        @Override public void onClick(DialogInterface d, int w) {
+                            doImportUri(uri, dest, isMod);
+                        }
+                    })
+                    .setNegativeButton(L10n.s("取消", "Cancel"), null)
+                    .show();
+        } else {
+            doImportUri(uri, dest, isMod);
+        }
+    }
+
+    private void doImportUri(final Uri uri, final File dest, final boolean isMod) {
+        Toast.makeText(this, L10n.s("正在导入…", "Importing…"), Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable() {
+            public void run() {
+                boolean ok2 = false;
+                String err2 = null;
+                try {
+                    File parent = dest.getParentFile();
+                    if (parent != null) parent.mkdirs();
+                    File part = new File(parent, dest.getName() + ".part");
+                    InputStream in = getContentResolver().openInputStream(uri);
+                    if (in == null) throw new Exception("openInputStream null");
+                    OutputStream os = new FileOutputStream(part);
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = in.read(buf)) != -1) os.write(buf, 0, n);
+                    os.close();
+                    in.close();
+                    if (dest.exists()) dest.delete();
+                    if (!part.renameTo(dest)) throw new Exception("rename failed");
+                    ok2 = true;
+                } catch (Exception e) {
+                    ok2 = false;
+                    err2 = e.getMessage();
+                }
+                final boolean ok = ok2;
+                final String err = err2;
+                ui.post(new Runnable() {
+                    public void run() {
+                        if (ok) {
+                            Toast.makeText(MainActivity.this,
+                                    (isMod ? L10n.s("已导入模组: ", "Mod imported: ")
+                                            : L10n.s("已导入地图: ", "Map imported: ")) + dest.getName(),
+                                    Toast.LENGTH_LONG).show();
+                        } else {
+                            Toast.makeText(MainActivity.this,
+                                    L10n.s("导入失败: ", "Import failed: ") + err, Toast.LENGTH_LONG).show();
+                        }
+                        if ((tab == TAB_MAP || tab == TAB_MOD) && packSub == SUB_LOCAL
+                                && (tab == TAB_MOD) == isMod) {
+                            renderContent();
+                        }
+                    }
+                });
+            }
+        }, "mgc-import").start();
+    }
+
+    private String displayName(Uri uri) {
+        Cursor c = null;
+        try {
+            c = getContentResolver().query(uri, new String[] { OpenableColumns.DISPLAY_NAME },
+                    null, null, null);
+            if (c != null && c.moveToFirst()) {
+                int idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (idx >= 0) {
+                    String n = c.getString(idx);
+                    if (n != null && n.length() > 0) return n;
+                }
+            }
+        } catch (Exception ignored) {
+            // 查询失败退回 URI 路径
+        } finally {
+            if (c != null) c.close();
+        }
+        String p = uri.getLastPathSegment();
+        if (p == null) return null;
+        int slash = p.lastIndexOf('/');
+        return slash >= 0 ? p.substring(slash + 1) : p;
+    }
+
+    private void renderPacks(final boolean isMod, final String dirName, final String packExt,
+                             final String stateRel) {
         if (mapList == null || modList == null) return;
         mapList.removeAllViews();
         modList.removeAllViews();
         final File dir = new File(dataRoot(), dirName);
         final File stateXml = new File(dataRoot(), stateRel);
-        final java.util.Map<String, String> state = PackState.read(stateXml);
+        final Map<String, String> state = PackState.read(stateXml);
 
         if (!dir.exists() || !dir.isDirectory()) {
-            mapList.addView(CardUi.text(this, "目录不存在: " + dir.getAbsolutePath(), 13, CardUi.FAINT, false));
+            TextView empty = CardUi.text(this,
+                    L10n.s("目录不存在: ", "Directory not found: ") + dir.getAbsolutePath(),
+                    13, CardUi.FAINT, false);
+            empty.setPadding(CardUi.dp(this, 18), CardUi.dp(this, 4),
+                    CardUi.dp(this, 18), CardUi.dp(this, 16));
+            mapList.addView(empty);
             return;
         }
         File[] files = dir.listFiles();
         if (files == null || files.length == 0) {
-            mapList.addView(CardUi.text(this, "（空目录）", 13, CardUi.FAINT, false));
+            mapList.addView(emptyText(L10n.s("（空目录）", "(empty)")));
             return;
         }
         Arrays.sort(files, new Comparator<File>() {
@@ -315,45 +1196,133 @@ public class MainActivity extends Activity {
         });
 
         int packCount = 0, dirCount = 0;
-        for (File f : files) {
+        for (final File f : files) {
             String name = f.getName();
-            String low = name.toLowerCase();
+            String low = name.toLowerCase(Locale.US);
             if (f.isFile() && low.endsWith(packExt)) {
-                // 整包：读 manifest 拿显示名/版本，Key = manifest.name
                 final PackInfo.Info info = PackInfo.read(f);
                 final String key = info.name;
                 boolean on = PackState.enabled(state, key, true);
                 String sub = "v" + info.version + " · " + (f.length() / 1024) + " KB";
-                LinearLayout row = CardUi.switchRow(this, name, sub, on, new View.OnClickListener() {
-                    @Override public void onClick(View v) {
-                        boolean now = !PackState.enabled(PackState.read(stateXml), key, true);
-                        PackState.set(stateXml, key, now);
-                        CardUi.styleSwitch((android.widget.TextView) ((LinearLayout) v).getTag(), now);
-                    }
-                });
+                final LinearLayout row = CardUi.switchRow(this, name, sub, on, null);
+                Runnable action;
+                if (isMod) {
+                    action = new Runnable() {
+                        public void run() {
+                            boolean now = !PackState.enabled(PackState.read(stateXml), key, true);
+                            PackState.set(stateXml, key, now);
+                            CardUi.styleSwitch((TextView) row.getTag(), now);
+                        }
+                    };
+                } else {
+                    action = new Runnable() {
+                        public void run() {
+                            boolean now = !PackState.enabled(PackState.read(stateXml), key, true);
+                            PackState.set(stateXml, key, now);
+                            renderPacks(false, "Maps", ".mappack",
+                                    "Maps/MapPackState/MapPackState.xml");
+                        }
+                    };
+                }
+                attachPackRow(row, f, action);
+                if (packCount > 0) mapList.addView(CardUi.dividerInset(this));
                 mapList.addView(row);
                 packCount++;
             } else if (f.isDirectory()
                     && !name.equals("Cache") && !name.equals("DecryptedCache")
                     && !name.equals("ModpackState") && !name.equals("MapPackState")
                     && !name.equals("keys")) {
-                // 文件夹包：读 <dir>/<name>.xml 的 WillBeEnabled
                 final File selfXml = new File(f, name + ".xml");
                 boolean on = PackState.enabled(PackState.read(selfXml), "WillBeEnabled", true);
-                String sub = "文件夹 · " + countFiles(f) + " 项";
-                LinearLayout row = CardUi.switchRow(this, name, sub, on, new View.OnClickListener() {
-                    @Override public void onClick(View v) {
-                        boolean now = !PackState.enabled(PackState.read(selfXml), "WillBeEnabled", true);
-                        PackState.set(selfXml, "WillBeEnabled", now);
-                        CardUi.styleSwitch((android.widget.TextView) ((LinearLayout) v).getTag(), now);
-                    }
-                });
+                String sub = L10n.s("文件夹 · ", "Folder · ") + countFiles(f) + L10n.s(" 项", " items");
+                final LinearLayout row = CardUi.switchRow(this, name, sub, on, null);
+                Runnable action;
+                if (isMod) {
+                    action = new Runnable() {
+                        public void run() {
+                            boolean now = !PackState.enabled(PackState.read(selfXml), "WillBeEnabled", true);
+                            PackState.set(selfXml, "WillBeEnabled", now);
+                            CardUi.styleSwitch((TextView) row.getTag(), now);
+                        }
+                    };
+                } else {
+                    action = new Runnable() {
+                        public void run() {
+                            boolean now = !PackState.enabled(PackState.read(selfXml),
+                                    "WillBeEnabled", true);
+                            if (now) disableOtherFolderMaps(f);
+                            PackState.set(selfXml, "WillBeEnabled", now);
+                            renderPacks(false, "Maps", ".mappack",
+                                    "Maps/MapPackState/MapPackState.xml");
+                        }
+                    };
+                }
+                attachPackRow(row, f, action);
+                if (dirCount > 0) modList.addView(CardUi.dividerInset(this));
                 modList.addView(row);
                 dirCount++;
             }
         }
-        if (packCount == 0) mapList.addView(CardUi.text(this, "（无整包）", 13, CardUi.FAINT, false));
-        if (dirCount == 0) modList.addView(CardUi.text(this, "（无文件夹包）", 13, CardUi.FAINT, false));
+        if (packCount == 0) mapList.addView(emptyText(L10n.s("（无整包）", "(no packages)")));
+        if (dirCount == 0) modList.addView(emptyText(L10n.s("（无文件夹包）", "(no folder packs)")));
+    }
+
+    /** 行点击：普通模式切换开关/选择开关；多选模式切换勾选。长按进入/退出多选。 */
+    private void attachPackRow(final LinearLayout row, final File f, final Runnable toggleAction) {
+        final String path = f.getAbsolutePath();
+        boolean selected = selectMode && selectedPaths.contains(path);
+        if (selected) {
+            row.setBackground(CardUi.round(this, 0xFFDFF3FC, 0f));
+        } else {
+            row.setBackground(CardUi.tapBg(this, 0f));
+        }
+        row.setClickable(true);
+        row.setFocusable(true);
+        row.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (selectMode) {
+                    toggleSelected(f);
+                    return;
+                }
+                toggleAction.run();
+            }
+        });
+        row.setOnLongClickListener(new View.OnLongClickListener() {
+            @Override public boolean onLongClick(View v) {
+                if (!selectMode) {
+                    selectMode = true;
+                    selectedPaths.clear();
+                    selectedPaths.add(path);
+                    renderContent();
+                } else {
+                    toggleSelected(f);
+                }
+                return true;
+            }
+        });
+    }
+
+    private TextView emptyText(String s) {
+        TextView empty = CardUi.text(this, s, 13, CardUi.FAINT, false);
+        empty.setPadding(CardUi.dp(this, 18), CardUi.dp(this, 4),
+                CardUi.dp(this, 18), CardUi.dp(this, 16));
+        return empty;
+    }
+
+    /** 文件夹地图互斥：开启目标文件夹地图前，把其它文件夹地图置 0（整包地图不互斥）。 */
+    private void disableOtherFolderMaps(File target) {
+        File mapsDir = new File(dataRoot(), "Maps");
+        File[] dirs = mapsDir.listFiles();
+        if (dirs == null) return;
+        for (File d : dirs) {
+            if (!d.isDirectory() || d.equals(target)) continue;
+            String n = d.getName();
+            if (n.equals("Cache") || n.equals("DecryptedCache")
+                    || n.equals("ModpackState") || n.equals("MapPackState")
+                    || n.equals("keys")) continue;
+            File selfXml = new File(d, n + ".xml");
+            if (selfXml.exists()) PackState.set(selfXml, "WillBeEnabled", false);
+        }
     }
 
     private int countFiles(File dir) {
@@ -361,32 +1330,423 @@ public class MainActivity extends Activity {
         return fs == null ? 0 : fs.length;
     }
 
+    // ── 云端地图 / 云端模组：GitHub Pages 链接列表 ───────────────
+    private void buildCloudPage(LinearLayout col, final boolean isMod) {
+        col.addView(buildSubHeader(
+                isMod ? L10n.s("云端模组", "Cloud mods") : L10n.s("云端地图", "Cloud maps"),
+                new Runnable() {
+                    @Override public void run() {
+                        packSub = SUB_INDEX;
+                        renderContent();
+                    }
+                }));
+
+        LinearLayout card = CardUi.card(this);
+        card.addView(CardUi.groupLabel(this,
+                L10n.s("GitHub Pages 链接列表", "GitHub Pages links")));
+        cloudList = new LinearLayout(this);
+        cloudList.setOrientation(LinearLayout.VERTICAL);
+        card.addView(cloudList);
+        cloudStatus = statusText(L10n.s("正在获取链接列表…", "Loading links…"), CardUi.SUB);
+        cloudList.addView(cloudStatus);
+        col.addView(card, CardUi.cardLp(this));
+
+        TextView refresh = CardUi.button(this, L10n.s("刷新链接列表", "Refresh links"), false);
+        refresh.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { loadLinks(isMod); }
+        });
+        col.addView(refresh);
+
+        loadLinks(isMod);
+    }
+
+    private TextView statusText(String s, int color) {
+        TextView t = CardUi.text(this, s, 13, color, false);
+        t.setLineSpacing(CardUi.dp(this, 2), 1f);
+        t.setPadding(CardUi.dp(this, 18), CardUi.dp(this, 4),
+                CardUi.dp(this, 18), CardUi.dp(this, 16));
+        return t;
+    }
+
+    private void loadLinks(final boolean isMod) {
+        if (cloudList == null) return;
+        final int seq = ++linksSeq;
+        cloudList.removeAllViews();
+        cloudStatus = statusText(L10n.s("正在获取链接列表…", "Loading links…"), CardUi.SUB);
+        cloudList.addView(cloudStatus);
+        LinksRepo.fetchLinks(isMod ? "mod" : "map", new LinksRepo.ListCallback() {
+            @Override public void onDone(final List<LinksRepo.Link> list, final String error) {
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        if (seq != linksSeq || cloudList == null) return;
+                        cloudList.removeAllViews();
+                        if (error != null || list == null) {
+                            cloudStatus = statusText(L10n.s("获取失败: ", "Failed: ") + error, CardUi.BAD);
+                            cloudList.addView(cloudStatus);
+                            return;
+                        }
+                        if (list.isEmpty()) {
+                            cloudStatus = statusText(L10n.s("暂无云端链接", "No cloud links"), CardUi.FAINT);
+                            cloudList.addView(cloudStatus);
+                            return;
+                        }
+                        for (int i = 0; i < list.size(); i++) {
+                            if (i > 0) cloudList.addView(CardUi.divider(MainActivity.this));
+                            cloudList.addView(buildLinkRow(list.get(i)));
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    private LinearLayout buildLinkRow(final LinksRepo.Link l) {
+        boolean netdisk = "netdisk".equals(l.category);
+        int icon = netdisk ? Icons.GLOBE : Icons.CLOUD;
+        String title = l.title;
+        if (l.version != null && l.version.length() > 0) title += "  v" + l.version;
+        StringBuilder sub = new StringBuilder();
+        String tag;
+        if (netdisk) tag = L10n.s("网盘链接", "Netdisk link");
+        else if ("community".equals(l.category)) tag = L10n.s("社区", "Community");
+        else tag = L10n.s("官方", "Official");
+        sub.append(tag);
+        if (l.author != null && l.author.length() > 0) sub.append(" · ").append(l.author);
+        if (l.sizeText != null && l.sizeText.length() > 0) sub.append(" · ").append(l.sizeText);
+        else if (l.size > 0) sub.append(" · ").append(fmtSize(l.size));
+        if (l.code != null && l.code.length() > 0) {
+            sub.append("\n").append(L10n.s("提取码: ", "Code: ")).append(l.code);
+        }
+        if (l.desc != null && l.desc.length() > 0) {
+            sub.append("\n").append(l.desc);
+        }
+
+        final LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(CardUi.dp(this, 18), CardUi.dp(this, 14),
+                CardUi.dp(this, 14), CardUi.dp(this, 14));
+
+        IconView ic = new IconView(this, icon, CardUi.ICON);
+        ic.setBoxRatio(0.78f);
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(
+                CardUi.dp(this, 24), CardUi.dp(this, 24));
+        ilp.rightMargin = CardUi.dp(this, 14);
+        row.addView(ic, ilp);
+
+        LinearLayout mid = new LinearLayout(this);
+        mid.setOrientation(LinearLayout.VERTICAL);
+        mid.addView(CardUi.text(this, title, 15.5f, CardUi.TEXT, true));
+        TextView s = CardUi.text(this, sub.toString(), 12.5f, CardUi.SUB, false);
+        s.setPadding(0, CardUi.dp(this, 3), 0, 0);
+        s.setLineSpacing(CardUi.dp(this, 2), 1f);
+        mid.addView(s);
+        row.addView(mid, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        final String url = l.url;
+        final TextView action = new TextView(this);
+        action.setTextSize(13);
+        action.setTypeface(Typeface.DEFAULT_BOLD);
+        action.setGravity(Gravity.CENTER);
+        action.setPadding(CardUi.dp(this, 12), CardUi.dp(this, 9),
+                CardUi.dp(this, 12), CardUi.dp(this, 9));
+        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        alp.leftMargin = CardUi.dp(this, 10);
+        row.addView(action, alp);
+
+        boolean direct = isDirectDownload(url);
+        if (direct) {
+            final ProgressBg bg = new ProgressBg(CardUi.dp(this, 14),
+                    0xFFDDF2FB, 0xFF5BC8F0, 0xFFA6D9EF, CardUi.dp(this, 1));
+            action.setText(L10n.s("下载", "Download"));
+            action.setTextColor(0xFF0B5577);
+            action.setBackground(bg);
+            View.OnClickListener click = new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    if (Boolean.TRUE.equals(action.getTag())) return;
+                    startDirectDownload(url, action, bg);
+                }
+            };
+            action.setOnClickListener(click);
+            row.setOnClickListener(click);
+        } else {
+            action.setText(L10n.s("浏览器", "Browser"));
+            action.setTextColor(CardUi.TEXT);
+            action.setBackground(CardUi.roundStroke(this, CardUi.CARD, 0xFFE3E7EC, 14));
+            View.OnClickListener click = new View.OnClickListener() {
+                @Override public void onClick(View v) { openInBrowser(url); }
+            };
+            action.setOnClickListener(click);
+            row.setOnClickListener(click);
+        }
+        row.setBackground(CardUi.tapBg(this, 0f));
+        row.setClickable(true);
+        row.setFocusable(true);
+        return row;
+    }
+
+    /** 根据 URL 后缀判断是否可直接下载（否则交给系统浏览器打开）。 */
+    private boolean isDirectDownload(String url) {
+        if (url == null) return false;
+        String u = url;
+        int q = u.indexOf('?');
+        if (q >= 0) u = u.substring(0, q);
+        int h = u.indexOf('#');
+        if (h >= 0) u = u.substring(0, h);
+        u = u.toLowerCase(Locale.US);
+        return u.endsWith(".modpack") || u.endsWith(".mappack") || u.endsWith(".zip")
+                || u.endsWith(".apk") || u.endsWith(".rar") || u.endsWith(".7z");
+    }
+
+    private void openInBrowser(String url) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+        } catch (Exception e) {
+            Toast.makeText(this, L10n.s("没有可用的浏览器", "No browser available"),
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
+    /** 直链下载：按键背景作为从左到右的冰蓝进度条，下载保存到 Toolbox/Downloads。 */
+    private void startDirectDownload(final String url, final TextView btn, final ProgressBg bg) {
+        if (!hasManageStorage()) {
+            Toast.makeText(this, L10n.s("请先授予「所有文件访问权限」",
+                    "Please grant All files access first"), Toast.LENGTH_LONG).show();
+            ensurePermission();
+            return;
+        }
+        final File dir = downloadDir();
+        dir.mkdirs();
+        btn.setTag(Boolean.TRUE);
+        bg.setProgress(0f);
+        btn.setBackground(bg);
+        btn.setTextColor(0xFF0B5577);
+        btn.setText(L10n.s("下载 0%", "0%"));
+        Toast.makeText(this, L10n.s("开始下载…", "Download started…"), Toast.LENGTH_SHORT).show();
+        PackDownloader.download(url, dir, new PackDownloader.Callback() {
+            @Override public void onProgress(final long done, final long total, final float fraction) {
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        if (!Boolean.TRUE.equals(btn.getTag())) return;
+                        if (fraction >= 0f) {
+                            bg.setProgress(fraction);
+                            btn.setText(L10n.s("下载 ", "Download ") + ((int) (fraction * 100)) + "%");
+                        } else {
+                            btn.setText(L10n.s("下载中…", "Downloading…"));
+                        }
+                    }
+                });
+            }
+
+            @Override public void onDone(final boolean ok, final String message, final String path) {
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        btn.setTag(null);
+                        if (ok) {
+                            bg.setProgress(1f);
+                            btn.setBackground(CardUi.roundStroke(MainActivity.this,
+                                    CardUi.ACCENT_SOFT, CardUi.ACCENT_LINE, 14));
+                            btn.setTextColor(CardUi.ACCENT);
+                            btn.setText(L10n.s("已下载", "Downloaded"));
+                        } else {
+                            btn.setBackground(CardUi.roundStroke(MainActivity.this,
+                                    CardUi.SOFT, 0xFFE4E7EB, 14));
+                            btn.setTextColor(CardUi.BAD);
+                            btn.setText(L10n.s("重试", "Retry"));
+                        }
+                        Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
+                    }
+                });
+            }
+        });
+    }
+
+    private String fmtSize(long bytes) {
+        if (bytes < 1024) return bytes + " B";
+        double k = bytes / 1024.0;
+        if (k < 1024) return String.format(Locale.US, "%.1f KB", k);
+        return String.format(Locale.US, "%.2f MB", k / 1024.0);
+    }
+
     // ── 设置 tab ──────────────────────────────────────────────────
     private void buildSettings(LinearLayout col) {
-        col.addView(CardUi.pageTitle(this, "设置"));
+        if (settingsSub == 1) buildLanguagePage(col);
+        else if (settingsSub == 2) buildFilesPage(col);
+        else buildSettingsIndex(col);
+    }
+
+    private void buildSettingsIndex(LinearLayout col) {
+        col.addView(CardUi.pageTitle(this, L10n.s("设置", "Settings")));
+        LinearLayout card = CardUi.card(this);
+        LinearLayout fileRow = CardUi.row(this, Icons.FOLDER,
+                L10n.s("文件", "Files"),
+                fileSummary(), true, new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        settingsSub = 2;
+                        renderContent();
+                    }
+                });
+        card.addView(fileRow);
+        card.addView(CardUi.divider(this));
+        LinearLayout langRow = CardUi.row(this, Icons.GLOBE,
+                L10n.s("语言 · Language", "Language"),
+                languageSummary(), true, new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        settingsSub = 1;
+                        renderContent();
+                    }
+                });
+        card.addView(langRow);
+        col.addView(card, CardUi.cardLp(this));
+    }
+
+    private String fileSummary() {
+        if (hasManageStorage()) {
+            return L10n.s("已授予所有文件访问权限", "All files access granted");
+        }
+        return L10n.s("未授予所有文件访问权限（点击申请）",
+                "All files access not granted (tap to request)");
+    }
+
+    private void buildFilesPage(LinearLayout col) {
+        col.addView(buildSubHeader(L10n.s("文件", "Files"), new Runnable() {
+            @Override public void run() {
+                settingsSub = 0;
+                renderContent();
+            }
+        }));
         LinearLayout card = CardUi.card(this);
         permState = CardUi.text(this, "", 14, CardUi.TEXT, false);
         pathState = CardUi.text(this, "", 13, CardUi.SUB, false);
+        pathState.setLineSpacing(CardUi.dp(this, 2), 1f);
         card.addView(permState);
-        card.addView(CardUi.divider(this));
+        CardUi.margin(permState, this, 18, 16, 18, 0);
+        card.addView(CardUi.dividerInset(this));
+        CardUi.margin(card.getChildAt(card.getChildCount() - 1), this, 0, 14, 0, 0);
         card.addView(pathState);
-        card.addView(CardUi.divider(this));
-        TextView btnPerm = CardUi.button(this, "授予所有文件访问权限", false);
+        CardUi.margin(pathState, this, 18, 14, 18, 4);
+        card.addView(CardUi.dividerInset(this));
+        CardUi.margin(card.getChildAt(card.getChildCount() - 1), this, 0, 10, 0, 0);
+        TextView btnPerm = CardUi.button(this,
+                L10n.s("申请所有文件访问权限", "Request all files access"), true);
         btnPerm.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { ensurePermission(); }
         });
         card.addView(btnPerm);
+        CardUi.margin(btnPerm, this, 18, 14, 18, 18);
         col.addView(card, CardUi.cardLp(this));
+
+        TextView hint = CardUi.text(this,
+                L10n.s("权限用于读写 MGCModpack 目录，导入地图/模组与工具箱写回开关状态都需要它。",
+                        "Used to read/write the MGCModpack folder for importing and toggling packs."),
+                12, CardUi.FAINT, false);
+        hint.setLineSpacing(CardUi.dp(this, 2), 1f);
+        hint.setPadding(CardUi.dp(this, 6), 0, CardUi.dp(this, 6), 0);
+        col.addView(hint);
         renderSettings();
+    }
+
+    private String languageSummary() {
+        String mode = L10n.getMode();
+        if (L10n.MODE_ZH.equals(mode)) return L10n.s("简体中文", "简体中文");
+        if (L10n.MODE_EN.equals(mode)) return "English";
+        String resolved = L10n.isZh() ? "简体中文" : "English";
+        return L10n.s("跟随系统", "Follow system") + " (" + resolved + ")";
+    }
+
+    private void buildLanguagePage(LinearLayout col) {
+        col.addView(buildSubHeader(L10n.s("语言 · Language", "Language"), new Runnable() {
+            @Override public void run() {
+                settingsSub = 0;
+                renderContent();
+            }
+        }));
+
+        LinearLayout card = CardUi.card(this);
+        final String[] modes = { L10n.MODE_SYSTEM, L10n.MODE_ZH, L10n.MODE_EN };
+        final String[] titles = {
+                L10n.s("跟随系统", "Follow system"),
+                L10n.s("简体中文", "简体中文"),
+                "English"
+        };
+        final String[] descs = {
+                L10n.s("跟随系统语言；非中文系统语言直接显示英文",
+                        "Use system language; non-Chinese falls back to English"),
+                L10n.s("使用简体中文界面", "Use Simplified Chinese"),
+                L10n.s("使用英文界面", "Use English interface")
+        };
+        for (int i = 0; i < modes.length; i++) {
+            if (i > 0) card.addView(CardUi.dividerInset(this));
+            final String mode = modes[i];
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(CardUi.dp(this, 18), CardUi.dp(this, 14),
+                    CardUi.dp(this, 18), CardUi.dp(this, 14));
+            LinearLayout mid = new LinearLayout(this);
+            mid.setOrientation(LinearLayout.VERTICAL);
+            mid.addView(CardUi.text(this, titles[i], 15.5f, CardUi.TEXT, true));
+            TextView ds = CardUi.text(this, descs[i], 12.5f, CardUi.SUB, false);
+            ds.setPadding(0, CardUi.dp(this, 3), 0, 0);
+            ds.setLineSpacing(CardUi.dp(this, 2), 1f);
+            mid.addView(ds);
+            row.addView(mid, new LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+            final TextView pill = new TextView(this);
+            pill.setTextSize(12);
+            pill.setTypeface(Typeface.DEFAULT_BOLD);
+            pill.setGravity(Gravity.CENTER);
+            pill.setMinWidth(CardUi.dp(this, 56));
+            pill.setPadding(CardUi.dp(this, 10), CardUi.dp(this, 5),
+                    CardUi.dp(this, 10), CardUi.dp(this, 5));
+            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            plp.leftMargin = CardUi.dp(this, 12);
+            row.addView(pill, plp);
+            boolean selected = mode.equals(L10n.getMode());
+            if (selected) {
+                pill.setText(L10n.s("使用中", "Active"));
+                pill.setTextColor(0xFFFFFFFF);
+                pill.setBackground(CardUi.round(this, CardUi.ACCENT, 20));
+            } else {
+                pill.setText(L10n.s("切换", "Switch"));
+                pill.setTextColor(CardUi.NAV_OFF);
+                pill.setBackground(CardUi.roundStroke(this, CardUi.SOFT, 0xFFE4E7EB, 20));
+            }
+            row.setBackground(CardUi.tapBg(this, 0f));
+            row.setClickable(true);
+            row.setFocusable(true);
+            row.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    if (mode.equals(L10n.getMode())) return;
+                    L10n.setMode(MainActivity.this, mode);
+                    rebuildAll();
+                }
+            });
+            card.addView(row);
+        }
+        col.addView(card, CardUi.cardLp(this));
+
+        TextView hint = CardUi.text(this,
+                L10n.s("默认跟随系统；除中文外的系统语言都会使用英文。",
+                        "Default follows system; any non-Chinese system language uses English."),
+                12, CardUi.FAINT, false);
+        hint.setLineSpacing(CardUi.dp(this, 2), 1f);
+        hint.setPadding(CardUi.dp(this, 6), 0, CardUi.dp(this, 6), 0);
+        col.addView(hint);
     }
 
     private void renderSettings() {
         if (permState == null) return;
         boolean ok = hasManageStorage();
-        permState.setText("全文件权限: " + (ok ? "已授予 ✓" : "未授予 ✗"));
-        pathState.setText("数据根: " + dataRoot().getAbsolutePath()
-                + "\n输出目录: " + new File(dataRoot(), "输出").getAbsolutePath()
-                + "\n版本: 1.0 · 签名: mgc-test");
+        permState.setText(L10n.s("全文件权限: ", "All files access: ")
+                + (ok ? L10n.s("已授予 ✓", "Granted ✓") : L10n.s("未授予 ✗", "Not granted ✗")));
+        pathState.setText(L10n.s("数据根: ", "Data root: ") + dataRoot().getAbsolutePath()
+                + "\n" + L10n.s("输出目录: ", "Output dir: ")
+                + new File(dataRoot(), "输出").getAbsolutePath()
+                + "\n" + L10n.s("版本: 1.0 · 签名: mgc-test", "Version: 1.0 · Signing: mgc-test"));
     }
 
     // ── 文件选择回调 ──────────────────────────────────────────────
@@ -402,6 +1762,10 @@ public class MainActivity extends Activity {
         } else if (req == REQ_PATCH_ZIP) {
             patchZip = copyToCache(uri, "patch.zip");
             if (patchZipLabel != null) patchZipLabel.setText(patchZip.getName());
+        } else if (req == REQ_IMPORT_MAP) {
+            handleImport(uri, false);
+        } else if (req == REQ_IMPORT_MOD) {
+            handleImport(uri, true);
         }
     }
 
@@ -416,7 +1780,8 @@ public class MainActivity extends Activity {
             in.close(); os.close();
             return out;
         } catch (Exception e) {
-            Toast.makeText(this, "读取文件失败: " + e.getMessage(), Toast.LENGTH_LONG).show();
+            Toast.makeText(this, L10n.s("读取文件失败: ", "Read failed: ") + e.getMessage(),
+                    Toast.LENGTH_LONG).show();
             return null;
         }
     }

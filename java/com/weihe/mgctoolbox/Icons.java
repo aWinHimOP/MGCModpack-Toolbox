@@ -43,6 +43,12 @@ public final class Icons {
     public static final int CHIP = 21;           // 系统版本
     public static final int GRID = 22;           // 工具
     public static final int TOUCH = 23;          // 触摸设备
+    // ── 工具箱子页用（2026-12-19）────────────────────────────────
+    public static final int CLOUD = 24;          // 云端
+    public static final int FOLDER = 25;         // 本地
+    public static final int DOWNLOAD = 26;       // 下载
+    public static final int GLOBE = 27;          // 语言
+    public static final int FILE = 28;           // 文件
 
     private Icons() { }
 
@@ -243,6 +249,58 @@ public final class Icons {
                 line(c, p, 12f, 20.8f, 12f, 22.4f);
                 line(c, p, 1.6f, 12f, 3.2f, 12f);
                 line(c, p, 20.8f, 12f, 22.4f, 12f);
+                break;
+            }
+            case CLOUD: {
+                Path cloud = new Path();
+                cloud.moveTo(7f, 18.2f);
+                cloud.cubicTo(3.8f, 18.2f, 2.4f, 15.2f, 4.5f, 13.2f);
+                cloud.cubicTo(4.2f, 9.4f, 7.2f, 7.2f, 10.2f, 8.2f);
+                cloud.cubicTo(11.6f, 5.4f, 16.3f, 5.4f, 17.6f, 8.8f);
+                cloud.cubicTo(20.8f, 8.8f, 22.2f, 12f, 20.5f, 14.6f);
+                cloud.cubicTo(20.2f, 16.8f, 18.6f, 18.2f, 16.6f, 18.2f);
+                cloud.close();
+                c.drawPath(cloud, p);
+                break;
+            }
+            case FOLDER: {
+                Path f = new Path();
+                f.moveTo(3.2f, 6.4f);
+                f.lineTo(9.4f, 6.4f);
+                f.lineTo(11.4f, 8.6f);
+                f.lineTo(20.8f, 8.6f);
+                f.lineTo(20.8f, 18.6f);
+                f.lineTo(3.2f, 18.6f);
+                f.close();
+                c.drawPath(f, p);
+                break;
+            }
+            case DOWNLOAD: {
+                // 方形圆角槽 + 槽内向下的箭头（安装按键）
+                c.drawRoundRect(new RectF(3.6f, 3.6f, 20.4f, 20.4f), 4.6f, 4.6f, p);
+                p.setStrokeWidth(1.9f);
+                line(c, p, 12f, 6.8f, 12f, 15.2f);
+                c.drawPath(arrow(12f, 15.2f, 90), p);
+                break;
+            }
+            case GLOBE:
+                c.drawCircle(12f, 12f, 8.8f, p);
+                c.drawOval(new RectF(8f, 3.2f, 16f, 20.8f), p);
+                line(c, p, 3.2f, 12f, 20.8f, 12f);
+                line(c, p, 4.4f, 7.4f, 19.6f, 7.4f);
+                line(c, p, 4.4f, 16.6f, 19.6f, 16.6f);
+                break;
+            case FILE: {
+                Path f = new Path();
+                f.moveTo(6f, 3f);
+                f.lineTo(14f, 3f);
+                f.lineTo(19f, 8f);
+                f.lineTo(19f, 21f);
+                f.lineTo(6f, 21f);
+                f.close();
+                c.drawPath(f, p);
+                line(c, p, 14f, 3f, 14f, 8f);
+                line(c, p, 14f, 8f, 19f, 8f);
                 break;
             }
             default:

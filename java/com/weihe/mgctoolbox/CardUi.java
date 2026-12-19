@@ -125,8 +125,31 @@ public final class CardUi {
     /** 分组小标签（设置详情页里的小节名）。 */
     public static TextView groupLabel(Context c, String s) {
         TextView t = text(c, s, 12, FAINT, true);
-        t.setPadding(dp(c, 8), dp(c, 4), dp(c, 8), dp(c, 8));
+        t.setPadding(dp(c, 18), dp(c, 12), dp(c, 18), dp(c, 8));
         return t;
+    }
+
+    /** 给 LinearLayout 子视图补左右/上下外边距（卡片里直接放按钮/文字时防止贴边）。 */
+    public static void margin(View v, Context c, float left, float top, float right, float bottom) {
+        if (v == null || !(v.getLayoutParams() instanceof LinearLayout.LayoutParams)) return;
+        LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) v.getLayoutParams();
+        lp.leftMargin = dp(c, left);
+        lp.topMargin = dp(c, top);
+        lp.rightMargin = dp(c, right);
+        lp.bottomMargin = dp(c, bottom);
+        v.setLayoutParams(lp);
+    }
+
+    /** 卡片内通栏分隔线，左右留 16dp。 */
+    public static View dividerInset(Context c) {
+        View v = new View(c);
+        v.setBackgroundColor(LINE);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, Math.max(1, dp(c, 0.8f)));
+        lp.leftMargin = dp(c, 18);
+        lp.rightMargin = dp(c, 18);
+        v.setLayoutParams(lp);
+        return v;
     }
 
     /** 小胶囊。 */
@@ -148,7 +171,7 @@ public final class CardUi {
         LinearLayout l = new LinearLayout(c);
         l.setOrientation(LinearLayout.VERTICAL);
         l.setBackground(round(c, CARD, 24));
-        l.setElevation(dp(c, 1.2f));
+        l.setElevation(dp(c, 1.5f));
         l.setClipToOutline(true);
         return l;
     }
@@ -191,12 +214,12 @@ public final class CardUi {
         LinearLayout row = new LinearLayout(c);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(c, 16), dp(c, 13), dp(c, 14), dp(c, 13));
+        row.setPadding(dp(c, 18), dp(c, 14), dp(c, 16), dp(c, 14));
 
         IconView ic = new IconView(c, iconKind, ICON);
         ic.setBoxRatio(0.78f);
         LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(c, 24), dp(c, 24));
-        ilp.rightMargin = dp(c, 16);
+        ilp.rightMargin = dp(c, 14);
         row.addView(ic, ilp);
 
         LinearLayout mid = new LinearLayout(c);
@@ -204,8 +227,8 @@ public final class CardUi {
         TextView t = text(c, title, 15.5f, TEXT, true);
         mid.addView(t);
         TextView s = text(c, sub == null ? "" : sub, 12.5f, SUB, false);
-        s.setPadding(0, dp(c, 2), 0, 0);
-        s.setLineSpacing(dp(c, 1.5f), 1f);
+        s.setPadding(0, dp(c, 3), 0, 0);
+        s.setLineSpacing(dp(c, 2f), 1f);
         mid.addView(s);
         row.addView(mid, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
@@ -250,16 +273,16 @@ public final class CardUi {
         LinearLayout row = new LinearLayout(c);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(c, 16), dp(c, 13), dp(c, 16), dp(c, 13));
+        row.setPadding(dp(c, 18), dp(c, 14), dp(c, 18), dp(c, 14));
 
         LinearLayout mid = new LinearLayout(c);
         mid.setOrientation(LinearLayout.VERTICAL);
-        TextView t = text(c, title, 15f, TEXT, true);
+        TextView t = text(c, title, 15.5f, TEXT, true);
         mid.addView(t);
         if (sub != null && sub.length() > 0) {
             TextView s = text(c, sub, 12.5f, SUB, false);
-            s.setPadding(0, dp(c, 2), 0, 0);
-            s.setLineSpacing(dp(c, 1.5f), 1f);
+            s.setPadding(0, dp(c, 3), 0, 0);
+            s.setLineSpacing(dp(c, 2f), 1f);
             mid.addView(s);
         }
         row.addView(mid, new LinearLayout.LayoutParams(0,
@@ -295,10 +318,15 @@ public final class CardUi {
     public static void styleSwitch(TextView t, boolean on) {
         if (t == null) return;
         Context c = t.getContext();
-        t.setText(on ? "开" : "关");
-        t.setTextColor(on ? ACCENT : NAV_OFF);
-        t.setBackground(roundStroke(c, on ? ACCENT_SOFT : SOFT,
-                on ? ACCENT_LINE : 0xFFE4E7EB, 20));
+        t.setText(on ? L10n.s("开", "On") : L10n.s("关", "Off"));
+        if (on) {
+            // ★ 2026-12-19 用户要求：激活态按键背景整块变冰蓝色，白字更醒目
+            t.setTextColor(0xFFFFFFFF);
+            t.setBackground(round(c, ACCENT, 20));
+        } else {
+            t.setTextColor(NAV_OFF);
+            t.setBackground(roundStroke(c, SOFT, 0xFFE4E7EB, 20));
+        }
     }
 
     // ── 按钮 / 输入框 ─────────────────────────────────────────
@@ -318,6 +346,47 @@ public final class CardUi {
             b.setBackground(roundStroke(c, CARD, 0xFFE3E7EC, 16));
         }
         b.setElevation(primary ? dp(c, 1.2f) : 0f);
+        b.setClickable(true);
+        b.setFocusable(true);
+        return b;
+    }
+
+    /** 小号按钮：工具栏/列表行右侧用。 */
+    public static TextView smallButton(Context c, String s, boolean primary) {
+        TextView b = new TextView(c);
+        b.setText(s);
+        b.setTextSize(13);
+        b.setTypeface(Typeface.DEFAULT_BOLD);
+        b.setGravity(Gravity.CENTER);
+        b.setPadding(dp(c, 12), dp(c, 9), dp(c, 12), dp(c, 9));
+        if (primary) {
+            b.setTextColor(0xFFFFFFFF);
+            b.setBackground(round(c, ACCENT, 14));
+        } else {
+            b.setTextColor(TEXT);
+            b.setBackground(roundStroke(c, CARD, 0xFFE3E7EC, 14));
+        }
+        b.setClickable(true);
+        b.setFocusable(true);
+        return b;
+    }
+
+    /** 本地地图/模组页顶部的大圆角导入按键。 */
+    public static TextView bigButton(Context c, String s, boolean primary) {
+        TextView b = new TextView(c);
+        b.setText(s);
+        b.setTextSize(16);
+        b.setTypeface(Typeface.DEFAULT_BOLD);
+        b.setGravity(Gravity.CENTER);
+        b.setPadding(dp(c, 20), dp(c, 17), dp(c, 20), dp(c, 17));
+        if (primary) {
+            b.setTextColor(0xFFFFFFFF);
+            b.setBackground(round(c, ACCENT, 22));
+        } else {
+            b.setTextColor(TEXT);
+            b.setBackground(roundStroke(c, CARD, 0xFFE3E7EC, 22));
+        }
+        b.setElevation(primary ? dp(c, 1.5f) : 0f);
         b.setClickable(true);
         b.setFocusable(true);
         return b;

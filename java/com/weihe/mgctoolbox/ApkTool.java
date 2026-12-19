@@ -48,8 +48,8 @@ public final class ApkTool {
      */
     public static Result build(Context c, File baseApk, File patchZip, File outApk, Progress progress) {
         try {
-            if (!baseApk.exists()) return new Result(false, "找不到原版 APK: " + baseApk.getAbsolutePath());
-            if (!patchZip.exists()) return new Result(false, "找不到补丁 zip: " + patchZip.getAbsolutePath());
+            if (!baseApk.exists()) return new Result(false, L10n.s("找不到原版 APK: ", "Base APK not found: ") + baseApk.getAbsolutePath());
+            if (!patchZip.exists()) return new Result(false, L10n.s("找不到补丁 zip: ", "Patch zip not found: ") + patchZip.getAbsolutePath());
 
             // 1) 读补丁包到内存映射（条目相对路径 → 字节）
             Map<String, byte[]> patch = new HashMap<String, byte[]>();
@@ -64,7 +64,7 @@ public final class ApkTool {
                 patch.put(e.getName(), bos.toByteArray());
             }
             zin.close();
-            if (progress != null) progress.on("已读取补丁 " + patch.size() + " 个文件", 0.15f);
+            if (progress != null) progress.on(L10n.s("已读取补丁 ", "Loaded patch entries: ") + patch.size(), 0.15f);
 
             // 2) 合并：遍历原版 APK 的每个条目，命中补丁就用补丁字节；最后追加原版没有的补丁条目
             File merged = new File(c.getCacheDir(), "merged_unsigned.apk");
@@ -100,7 +100,7 @@ public final class ApkTool {
                 zout.write(data);
                 zout.closeEntry();
                 if (progress != null && total > 0) {
-                    progress.on("合并中 " + replaced + "/" + total, 0.15f + 0.45f * replaced / total);
+                    progress.on(L10n.s("合并中 ", "Merging ") + replaced + "/" + total, 0.15f + 0.45f * replaced / total);
                 }
             }
             bin.close();
@@ -115,19 +115,19 @@ public final class ApkTool {
                 zout.closeEntry();
             }
             zout.close();
-            if (progress != null) progress.on("合并完成，开始签名", 0.6f);
+            if (progress != null) progress.on(L10n.s("合并完成，开始签名", "Merge done, signing…"), 0.6f);
 
             // 3) v1(JAR) 签名（纯 JDK 标准库，密钥来自 assets）
             byte[] keyPem = readAsset(c, "signing/private.pem");
             byte[] certPem = readAsset(c, "signing/cert.pem");
             V1Signer.sign(merged, outApk, keyPem, certPem);
-            if (progress != null) progress.on("签名完成", 0.9f);
+            if (progress != null) progress.on(L10n.s("签名完成", "Signed"), 0.9f);
 
-            Result r = new Result(true, "完成：替换 " + replaced + " 个文件，v1 签名完成（targetSdk=28 可安装）");
+            Result r = new Result(true, L10n.s("完成：替换 ", "Done: replaced ") + replaced + L10n.s(" 个文件，v1 签名完成（targetSdk=28 可安装）", " files, v1 signed (installable on targetSdk=28)"));
             r.outPath = outApk.getAbsolutePath();
             return r;
         } catch (Throwable t) {
-            return new Result(false, "失败: " + t.getClass().getSimpleName() + ": " + t.getMessage());
+            return new Result(false, L10n.s("失败: ", "Failed: ") + t.getClass().getSimpleName() + ": " + t.getMessage());
         }
     }
 
