@@ -89,6 +89,7 @@ public class MainActivity extends Activity {
     private int releaseSeq = 0;
     private boolean releaseBusy = false;
     private File lastOutputApk;
+    private TextView installBtn;
     private int homeSeq = 0;
     private int linksSeq = 0;
     private int connSeq = 0;
@@ -136,6 +137,7 @@ public class MainActivity extends Activity {
         relDetail = null;
         relBtn = null;
         relBg = null;
+        installBtn = null;
         mapList = null;
         modList = null;
         cloudList = null;
@@ -334,6 +336,7 @@ public class MainActivity extends Activity {
         relDetail = null;
         relBtn = null;
         relBg = null;
+        installBtn = null;
         mapList = null;
         modList = null;
         cloudList = null;
@@ -674,13 +677,14 @@ public class MainActivity extends Activity {
         });
         card.addView(go);
         CardUi.margin(go, this, 18, 14, 18, 12);
-        TextView installBtn = CardUi.button(this, L10n.s("安装产物", "Install output"), false);
+        installBtn = CardUi.button(this, L10n.s("安装产物", "Install output"), false);
         installBtn.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { installOutput(); }
         });
         card.addView(installBtn);
         CardUi.margin(installBtn, this, 18, 0, 18, 18);
         col.addView(card, CardUi.cardLp(this));
+        updateInstallButtonState();
 
         LinearLayout logCard = CardUi.card(this);
         logCard.addView(CardUi.groupLabel(this, L10n.s("执行日志", "Log")));
@@ -722,6 +726,7 @@ public class MainActivity extends Activity {
                         latestRelease = info;
                         getSharedPreferences("mgctoolbox", MODE_PRIVATE).edit()
                                 .putString("last_release_tag", info.tag).apply();
+                        updateInstallButtonState();
                         relVersion.setTextColor(CardUi.ACCENT);
                         relVersion.setText(info.tag);
                         relDetail.setTextColor(CardUi.SUB);
@@ -822,6 +827,30 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** 当前可安装的产物文件（按最新 Release 版本命名）；不存在返回 null。 */
+    private File currentOutputApk() {
+        if (lastOutputApk != null && lastOutputApk.exists() && lastOutputApk.isFile()) return lastOutputApk;
+        String tag = latestReleaseTag();
+        if (tag.length() == 0) return null;
+        File f = new File(outputDir(), "MGCModpack-" + tag + ".apk");
+        return f.exists() && f.isFile() ? f : null;
+    }
+
+    /** 有产物时「安装产物」按键显示冰蓝色背景，没有时恢复普通白底。 */
+    private void updateInstallButtonState() {
+        if (installBtn == null) return;
+        boolean has = currentOutputApk() != null;
+        if (has) {
+            installBtn.setTextColor(0xFFFFFFFF);
+            installBtn.setBackground(CardUi.round(this, CardUi.ACCENT, 16));
+            installBtn.setElevation(CardUi.dp(this, 1.2f));
+        } else {
+            installBtn.setTextColor(CardUi.TEXT);
+            installBtn.setBackground(CardUi.roundStroke(this, CardUi.CARD, 0xFFE3E7EC, 16));
+            installBtn.setElevation(0f);
+        }
+    }
+
     /** 直接调用系统安装器安装 outputs/ 里最新的产物 APK。 */
     private void installOutput() {
         if (!hasManageStorage()) {
@@ -830,12 +859,8 @@ public class MainActivity extends Activity {
             ensurePermission();
             return;
         }
-        String tag = latestReleaseTag();
-        File target = lastOutputApk;
-        if (target == null && tag.length() > 0) {
-            target = new File(outputDir(), "MGCModpack-" + tag + ".apk");
-        }
-        if (target == null || !target.exists() || !target.isFile()) {
+        File target = currentOutputApk();
+        if (target == null) {
             Toast.makeText(this, L10n.s("还没有可安装的产物，请先「开始合成并签名」",
                     "No output APK yet, build first"), Toast.LENGTH_LONG).show();
             return;
@@ -897,6 +922,7 @@ public class MainActivity extends Activity {
         // ★ 产物文件名跟随最新 Release 版本（如 MGCModpack-1.28.0-beta.5(159).apk）；每次生成前清空旧产物
         final File outApk = new File(outDir, "MGCModpack-" + tag + ".apk");
         lastOutputApk = null;
+        updateInstallButtonState();
         final ProgressDialog pd = new ProgressDialog(this);
         pd.setMessage(L10n.s("正在合并并签名…", "Merging & signing…"));
         pd.setIndeterminate(false);
@@ -923,6 +949,7 @@ public class MainActivity extends Activity {
                     @Override public void run() {
                         if (pd.isShowing()) pd.dismiss();
                         if (result.ok) lastOutputApk = outApk;
+                        updateInstallButtonState();
                         if (installLog != null) installLog.setText(result.message);
                         Toast.makeText(MainActivity.this, result.ok
                                         ? L10n.s("已输出: ", "Saved: ") + result.outPath
