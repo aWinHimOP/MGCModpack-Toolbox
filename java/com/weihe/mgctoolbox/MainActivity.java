@@ -39,6 +39,8 @@ import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 
 /**
  * MGCModpack 工具箱 —— UI 参考「唯呵の星链」浅色卡片风。
@@ -1077,7 +1079,7 @@ public class MainActivity extends Activity {
             // 顶部大圆角导入按键
             TextView importBtn = CardUi.bigButton(this,
                     isMod ? L10n.s("导入模组文件（.modpack）", "Import mod file (.modpack)")
-                            : L10n.s("导入地图文件（.mappack）", "Import map file (.mappack)"), true);
+                            : L10n.s("导入地图文件（.mappack / .zip）", "Import map file (.mappack / .zip)"), true);
             importBtn.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) {
                     startImportPicker(isMod);
@@ -1218,11 +1220,22 @@ public class MainActivity extends Activity {
             return;
         }
         String low = name.toLowerCase(Locale.US);
-        String needExt = isMod ? ".modpack" : ".mappack";
-        if (!low.endsWith(needExt)) {
-            Toast.makeText(this, L10n.s("请选择 ", "Please choose a ") + needExt
-                    + L10n.s(" 文件", " file"), Toast.LENGTH_LONG).show();
-            return;
+        if (isMod) {
+            if (!low.endsWith(".modpack")) {
+                Toast.makeText(this, L10n.s("请选择 .modpack 文件", "Please choose a .modpack file"),
+                        Toast.LENGTH_LONG).show();
+                return;
+            }
+        } else {
+            if (low.endsWith(".zip")) {
+                importZipMap(uri, name);
+                return;
+            }
+            if (!low.endsWith(".mappack")) {
+                Toast.makeText(this, L10n.s("请选择 .mappack 或 .zip 文件",
+                        "Please choose a .mappack or .zip file"), Toast.LENGTH_LONG).show();
+                return;
+            }
         }
         final File destDir = new File(dataRoot(), isMod ? "Mods" : "Maps");
         destDir.mkdirs();
@@ -1241,6 +1254,160 @@ public class MainActivity extends Activity {
         } else {
             doImportUri(uri, dest, isMod);
         }
+    }
+
+    private String stripZipExt(String name) {
+        int dot = name.lastIndexOf('.');
+        return dot > 0 ? name.substring(0, dot) : name;
+    }
+
+    private String sanitizeFolderName(String name) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < name.length(); i++) {
+            char ch = name.charAt(i);
+            if (ch == '/' || ch == '\\' || ch == ':' || ch == '*' || ch == '?' || ch == '"'
+                    || ch == '<' || ch == '>' || ch == '|' || ch < 32) sb.append('_');
+            else sb.append(ch);
+        }
+        String out = sb.toString().trim();
+        while (out.startsWith(".")) out = out.substring(1);
+        return out.length() == 0 ? "map" : out;
+    }
+
+    /** 导入地图 zip：先缓存到 cache，探测根目录，再解压到 Maps/<地图名>/（与文件夹地图一致）。 */
+    private void importZipMap(final Uri uri, final String displayName) {
+        Toast.makeText(this, L10n.s("正在解压地图…", "Extracting map…"), Toast.LENGTH_SHORT).show();
+        final File cacheZip = new File(getCacheDir(), "import_map_" + System.currentTimeMillis() + ".zip");
+        new Thread(new Runnable() {
+            public void run() {
+                try {
+                    InputStream in = getContentResolver().openInputStream(uri);
+                    if (in == null) throw new Exception("openInputStream null");
+                    OutputStream os = new FileOutputStream(cacheZip);
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = in.read(buf)) != -1) os.write(buf, 0, n);
+                    os.close();
+                    in.close();
+
+                    ZipFile zf = new ZipFile(cacheZip);
+                    ArrayList<String> names = new ArrayList<String>();
+                    java.util.Enumeration<? extends ZipEntry> en = zf.entries();
+                    while (en.hasMoreElements()) {
+                        ZipEntry e = en.nextElement();
+                        if (e.isDirectory()) continue;
+                        String ename = e.getName().replace('\\', '/');
+                        if (ename.startsWith("__MACOSX/") || ename.startsWith("/") || ename.contains("..")) continue;
+                        names.add(ename);
+                    }
+                    zf.close();
+                    if (names.isEmpty()) throw new Exception(L10n.s("zip 里没有文件", "empty zip"));
+
+                    String top = null;
+                    boolean singleTop = true;
+                    for (String ename : names) {
+                        int slash = ename.indexOf('/');
+                        if (slash <= 0) { singleTop = false; break; }
+                        String t = ename.substring(0, slash);
+                        if (top == null) top = t;
+                        else if (!top.equals(t)) { singleTop = false; break; }
+                    }
+                    final String prefix = singleTop && top != null ? top + "/" : "";
+                    final String folderName = sanitizeFolderName(
+                            singleTop && top != null ? top : stripZipExt(displayName));
+                    final File mapsDir = new File(dataRoot(), "Maps");
+                    final File target = new File(mapsDir, folderName);
+                    ui.post(new Runnable() {
+                        public void run() {
+                            if (target.exists()) {
+                                new AlertDialog.Builder(MainActivity.this)
+                                        .setTitle(L10n.s("地图已存在", "Map already exists"))
+                                        .setMessage(L10n.s("覆盖 ", "Overwrite ") + folderName + " ?")
+                                        .setPositiveButton(L10n.s("覆盖", "Overwrite"),
+                                                new DialogInterface.OnClickListener() {
+                                                    @Override public void onClick(DialogInterface d, int w) {
+                                                        doExtractZipMap(cacheZip, prefix, target);
+                                                    }
+                                                })
+                                        .setNegativeButton(L10n.s("取消", "Cancel"), null)
+                                        .show();
+                            } else {
+                                doExtractZipMap(cacheZip, prefix, target);
+                            }
+                        }
+                    });
+                } catch (Exception e) {
+                    cacheZip.delete();
+                    final String msg = e.getMessage();
+                    ui.post(new Runnable() {
+                        public void run() {
+                            Toast.makeText(MainActivity.this,
+                                    L10n.s("解压失败: ", "Extract failed: ") + msg, Toast.LENGTH_LONG).show();
+                        }
+                    });
+                }
+            }
+        }, "mgc-zip-probe").start();
+    }
+
+    private void doExtractZipMap(final File zipFile, final String prefix, final File target) {
+        new Thread(new Runnable() {
+            public void run() {
+                boolean ok2 = false;
+                String err2 = null;
+                try {
+                    if (target.exists()) deleteRecursive(target);
+                    if (!target.mkdirs()) throw new Exception("mkdirs failed");
+                    String basePath = target.getCanonicalPath();
+                    ZipFile zf = new ZipFile(zipFile);
+                    java.util.Enumeration<? extends ZipEntry> en = zf.entries();
+                    byte[] buf = new byte[65536];
+                    while (en.hasMoreElements()) {
+                        ZipEntry e = en.nextElement();
+                        if (e.isDirectory()) continue;
+                        String ename = e.getName().replace('\\', '/');
+                        if (ename.startsWith("__MACOSX/")) continue;
+                        if (!ename.startsWith(prefix)) continue;
+                        String rel = ename.substring(prefix.length());
+                        if (rel.length() == 0 || rel.contains("..") || rel.startsWith("/")) continue;
+                        File out = new File(target, rel);
+                        if (!out.getCanonicalPath().startsWith(basePath)) continue;
+                        File parent = out.getParentFile();
+                        if (parent != null) parent.mkdirs();
+                        InputStream in = zf.getInputStream(e);
+                        OutputStream os = new FileOutputStream(out);
+                        int n;
+                        while ((n = in.read(buf)) != -1) os.write(buf, 0, n);
+                        os.close();
+                        in.close();
+                    }
+                    zf.close();
+                    // 文件夹地图互斥：开启刚导入的文件夹地图，关闭其它文件夹地图
+                    disableOtherFolderMaps(target);
+                    PackState.set(new File(target, target.getName() + ".xml"), "WillBeEnabled", true);
+                    ok2 = true;
+                } catch (Exception e) {
+                    ok2 = false;
+                    err2 = e.getMessage();
+                }
+                final boolean ok = ok2;
+                final String err = err2;
+                zipFile.delete();
+                ui.post(new Runnable() {
+                    public void run() {
+                        if (ok) {
+                            Toast.makeText(MainActivity.this,
+                                    L10n.s("已导入地图文件夹: ", "Map folder imported: ") + target.getName(),
+                                    Toast.LENGTH_LONG).show();
+                        } else {
+                            Toast.makeText(MainActivity.this,
+                                    L10n.s("解压失败: ", "Extract failed: ") + err, Toast.LENGTH_LONG).show();
+                        }
+                        if (tab == TAB_MAP && packSub == SUB_LOCAL) renderContent();
+                    }
+                });
+            }
+        }, "mgc-zip-extract").start();
     }
 
     private void doImportUri(final Uri uri, final File dest, final boolean isMod) {
