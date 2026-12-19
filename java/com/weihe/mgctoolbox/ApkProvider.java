@@ -20,16 +20,28 @@ public final class ApkProvider extends ContentProvider {
     public static final String AUTHORITY = "com.weihe.mgctoolbox.files";
 
     public static Uri uriFor(Context c, File apk) {
-        return new Uri.Builder()
+        Uri.Builder b = new Uri.Builder()
                 .scheme("content")
-                .authority(c.getPackageName() + ".files")
-                .appendPath(apk.getName())
-                .build();
+                .authority(c.getPackageName() + ".files");
+        File parent = apk.getParentFile();
+        if (parent != null && "downloads".equalsIgnoreCase(parent.getName())) {
+            b.appendPath("downloads");
+        }
+        b.appendPath(apk.getName());
+        return b.build();
+    }
+
+    private File toolboxDir() {
+        return new File(new File(Environment.getExternalStorageDirectory(), "MGCModpack"),
+                "Toolbox");
     }
 
     private File outputsDir() {
-        return new File(new File(Environment.getExternalStorageDirectory(), "MGCModpack"),
-                "Toolbox/outputs");
+        return new File(toolboxDir(), "outputs");
+    }
+
+    private File downloadsDir() {
+        return new File(toolboxDir(), "downloads");
     }
 
     @Override
@@ -42,11 +54,18 @@ public final class ApkProvider extends ContentProvider {
         if (uri == null || uri.getPathSegments().isEmpty()) {
             throw new FileNotFoundException("empty uri");
         }
-        String name = uri.getLastPathSegment();
+        boolean inDownloads = false;
+        String name;
+        if (uri.getPathSegments().size() >= 2 && "downloads".equalsIgnoreCase(uri.getPathSegments().get(0))) {
+            inDownloads = true;
+            name = uri.getPathSegments().get(1);
+        } else {
+            name = uri.getLastPathSegment();
+        }
         if (name == null || name.indexOf('/') >= 0 || name.indexOf("..") >= 0) {
             throw new FileNotFoundException("bad name");
         }
-        File f = new File(outputsDir(), name);
+        File f = new File(inDownloads ? downloadsDir() : outputsDir(), name);
         if (!f.exists() || !f.isFile()) throw new FileNotFoundException(f.getAbsolutePath());
         return ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY);
     }

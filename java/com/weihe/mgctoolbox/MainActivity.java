@@ -92,6 +92,13 @@ public class MainActivity extends Activity {
     private LinksRepo.ReleaseInfo latestRelease;
     private int releaseSeq = 0;
     private boolean releaseBusy = false;
+    private boolean autoUpdateNotify = true;
+    private LinksRepo.ReleaseInfo toolboxLatest;
+    private boolean toolboxFetching = false;
+    private boolean updateDialogShowing = false;
+    private boolean updateDownloading = false;
+    private File lastUpdateApk;
+    private TextView updateLatestText, updateStatusText, updateManualBtn, updateRetryText;
     private File lastOutputApk;
     private TextView installBtn;
     private int homeSeq = 0;
@@ -113,12 +120,15 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle b) {
         super.onCreate(b);
         L10n.init(this);
+        autoUpdateNotify = getSharedPreferences("mgctoolbox", MODE_PRIVATE)
+                .getBoolean("auto_update_notify", true);
         rootView = new LinearLayout(this);
         rootView.setOrientation(LinearLayout.VERTICAL);
         rootView.setBackgroundColor(CardUi.BG);
         applySystemBars();
         migrateToolboxDirs();
         setupRoot();
+        maybeCheckToolboxUpdateOnLaunch();
     }
 
     @Override
@@ -142,6 +152,10 @@ public class MainActivity extends Activity {
         relBtn = null;
         relBg = null;
         installBtn = null;
+        updateLatestText = null;
+        updateStatusText = null;
+        updateManualBtn = null;
+        updateRetryText = null;
         mapList = null;
         modList = null;
         cloudList = null;
@@ -1888,6 +1902,7 @@ public class MainActivity extends Activity {
         if (settingsSub == 1) buildLanguagePage(col);
         else if (settingsSub == 2) buildFilesPage(col);
         else if (settingsSub == 3) buildAboutPage(col);
+        else if (settingsSub == 4) buildUpdatePage(col);
         else buildSettingsIndex(col);
     }
 
@@ -1913,6 +1928,17 @@ public class MainActivity extends Activity {
                     }
                 });
         card.addView(langRow);
+        card.addView(CardUi.divider(this));
+        LinearLayout updateRow = CardUi.row(this, Icons.DOWNLOAD,
+                L10n.s("更新", "Update"),
+                L10n.s("自动更新提醒与手动更新", "Auto update reminder & manual update"), true,
+                new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        settingsSub = 4;
+                        renderContent();
+                    }
+                });
+        card.addView(updateRow);
         card.addView(CardUi.divider(this));
         LinearLayout aboutRow = CardUi.row(this, Icons.INFO,
                 L10n.s("关于", "About"),
@@ -1979,6 +2005,389 @@ public class MainActivity extends Activity {
         if (L10n.MODE_EN.equals(mode)) return "English";
         String resolved = L10n.isZh() ? "简体中文" : "English";
         return L10n.s("跟随系统", "Follow system") + " (" + resolved + ")";
+    }
+
+    // ── 更新页 / 工具箱自更新 ─────────────────────────────────────
+
+    private void buildUpdatePage(LinearLayout col) {
+        col.addView(buildSubHeader(L10n.s("更新", "Update"), new Runnable() {
+            @Override public void run() {
+                settingsSub = 0;
+                renderContent();
+            }
+        }));
+
+        // 最上方：最新 Releases 版本卡片
+        LinearLayout versionCard = CardUi.card(this);
+        TextView g = CardUi.groupLabel(this, L10n.s("最新 Releases 版本", "Latest Releases version"));
+        versionCard.addView(g);
+        CardUi.margin(g, this, 18, 16, 18, 0);
+        updateLatestText = CardUi.text(this, L10n.s("获取中…", "Loading…"), 26, CardUi.ACCENT, true);
+        versionCard.addView(updateLatestText);
+        CardUi.margin(updateLatestText, this, 18, 10, 18, 0);
+        updateStatusText = CardUi.text(this, L10n.s("正在获取最新 Release…", "Fetching latest release…"),
+                13, CardUi.SUB, false);
+        versionCard.addView(updateStatusText);
+        CardUi.margin(updateStatusText, this, 18, 6, 18, 16);
+        col.addView(versionCard, CardUi.cardLp(this));
+
+        // 自动更新提醒开关
+        LinearLayout swCard = CardUi.card(this);
+        final LinearLayout swRow = CardUi.switchRow(this,
+                L10n.s("自动更新提醒", "Auto update reminder"),
+                L10n.s("启动时后台检测工具箱新版本，有更新时弹出提示", "Check for Toolbox updates in background on launch and show a prompt"),
+                autoUpdateNotify, null);
+        swRow.setClickable(true);
+        swRow.setFocusable(true);
+        swRow.setBackground(CardUi.tapBg(this, 0f));
+        swRow.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                autoUpdateNotify = !autoUpdateNotify;
+                getSharedPreferences("mgctoolbox", MODE_PRIVATE).edit()
+                        .putBoolean("auto_update_notify", autoUpdateNotify).apply();
+                CardUi.styleSwitch((TextView) swRow.getTag(), autoUpdateNotify);
+            }
+        });
+        swCard.addView(swRow);
+        col.addView(swCard, CardUi.cardLp(this));
+
+        // 手动更新 + 灰色小字「重新尝试安装」
+        LinearLayout manualCard = CardUi.card(this);
+        updateManualBtn = CardUi.button(this, L10n.s("手动更新", "Manual update"), true);
+        updateManualBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                fetchToolboxLatest(true, true);
+            }
+        });
+        manualCard.addView(updateManualBtn);
+        CardUi.margin(updateManualBtn, this, 18, 18, 18, 0);
+        updateRetryText = CardUi.text(this, L10n.s("重新尝试安装", "Retry install"), 12, CardUi.SUB, false);
+        updateRetryText.setGravity(Gravity.CENTER);
+        updateRetryText.setPadding(CardUi.dp(this, 8), CardUi.dp(this, 10),
+                CardUi.dp(this, 8), CardUi.dp(this, 10));
+        updateRetryText.setClickable(true);
+        updateRetryText.setFocusable(true);
+        updateRetryText.setBackground(CardUi.tapBg(this, 10f));
+        updateRetryText.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                installDownloadedToolboxUpdate();
+            }
+        });
+        manualCard.addView(updateRetryText);
+        CardUi.margin(updateRetryText, this, 18, 2, 18, 14);
+        col.addView(manualCard, CardUi.cardLp(this));
+
+        if (toolboxLatest != null) {
+            updateUpdatePageUi();
+        } else {
+            fetchToolboxLatest(false, false);
+        }
+    }
+
+    private void updateUpdatePageUi() {
+        if (updateLatestText == null) return;
+        if (toolboxLatest == null) {
+            updateLatestText.setText("—");
+            updateStatusText.setText(L10n.s("尚未获取到最新 Release，可点击「手动更新」重试",
+                    "Latest release not loaded yet; tap Manual update to retry"));
+            return;
+        }
+        updateLatestText.setText("v" + toolboxLatest.tag);
+        boolean newer = isNewerVersion(toolboxLatest.tag, verName());
+        if (newer) {
+            updateStatusText.setText(L10n.s("当前 v" + verName() + "，发现新版本 v" + toolboxLatest.tag,
+                    "Current v" + verName() + ", new version v" + toolboxLatest.tag + " available"));
+        } else {
+            updateStatusText.setText(L10n.s("当前已是最新版本 v" + verName(),
+                    "You are on the latest version v" + verName()));
+        }
+    }
+
+    private void maybeCheckToolboxUpdateOnLaunch() {
+        if (!autoUpdateNotify) return;
+        fetchToolboxLatest(true, false);
+    }
+
+    /** 获取工具箱自身最新 Release；popupIfNewer=true 且发现新版本时弹更新弹窗。 */
+    private void fetchToolboxLatest(final boolean popupIfNewer, final boolean toastResult) {
+        if (toolboxFetching) {
+            if (toastResult) {
+                Toast.makeText(this, L10n.s("正在检查更新…", "Checking for updates…"),
+                        Toast.LENGTH_SHORT).show();
+            }
+            return;
+        }
+        toolboxFetching = true;
+        if (updateLatestText != null) {
+            updateLatestText.setText(L10n.s("获取中…", "Loading…"));
+            updateStatusText.setText(L10n.s("正在获取最新 Release…", "Fetching latest release…"));
+        }
+        LinksRepo.fetchLatestToolboxRelease(new LinksRepo.ReleaseCallback() {
+            @Override public void onDone(final LinksRepo.ReleaseInfo info, final String error) {
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        toolboxFetching = false;
+                        if (info != null) toolboxLatest = info;
+                        updateUpdatePageUi();
+                        boolean newer = info != null && isNewerVersion(info.tag, verName());
+                        if (popupIfNewer && newer) {
+                            showToolboxUpdateDialog(info);
+                        }
+                        if (toastResult) {
+                            if (info == null) {
+                                Toast.makeText(MainActivity.this,
+                                        L10n.s("检查更新失败：", "Check failed: ") + (error == null ? "" : error),
+                                        Toast.LENGTH_LONG).show();
+                            } else if (newer) {
+                                showToolboxUpdateDialog(info);
+                            } else {
+                                Toast.makeText(MainActivity.this,
+                                        L10n.s("当前已是最新版本", "Already on the latest version"),
+                                        Toast.LENGTH_SHORT).show();
+                            }
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    private static String normalizeVersion(String v) {
+        if (v == null) return "";
+        v = v.trim().toLowerCase(Locale.US);
+        if (v.startsWith("v")) v = v.substring(1);
+        int cut = v.length();
+        int a = v.indexOf('-');
+        if (a >= 0 && a < cut) cut = a;
+        int b = v.indexOf('+');
+        if (b >= 0 && b < cut) cut = b;
+        int c = v.indexOf(' ');
+        if (c >= 0 && c < cut) cut = c;
+        return v.substring(0, cut).trim();
+    }
+
+    private static boolean isNewerVersion(String remote, String local) {
+        String r = normalizeVersion(remote);
+        String l = normalizeVersion(local);
+        if (r.length() == 0) return false;
+        if (l.length() == 0) return true;
+        if (r.equals(l)) return false;
+        try {
+            String[] ra = r.split("\\.");
+            String[] la = l.split("\\.");
+            int n = Math.max(ra.length, la.length);
+            for (int i = 0; i < n; i++) {
+                int rv = i < ra.length ? Integer.parseInt(ra[i].replaceAll("[^0-9]", "")) : 0;
+                int lv = i < la.length ? Integer.parseInt(la[i].replaceAll("[^0-9]", "")) : 0;
+                if (rv != lv) return rv > lv;
+            }
+            return false;
+        } catch (Exception e) {
+            return !r.equals(l);
+        }
+    }
+
+    private void showToolboxUpdateDialog(final LinksRepo.ReleaseInfo info) {
+        if (info == null || updateDialogShowing || isFinishing()) return;
+        updateDialogShowing = true;
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(CardUi.dp(this, 22), CardUi.dp(this, 20),
+                CardUi.dp(this, 22), CardUi.dp(this, 10));
+
+        TextView title = CardUi.text(this,
+                L10n.s("发现新版本", "Update available") + "  v" + info.tag,
+                17, CardUi.TEXT, true);
+        box.addView(title);
+
+        TextView msg = CardUi.text(this,
+                L10n.s("当前版本 v" + verName() + "，是否下载并安装最新版本？",
+                        "Current version v" + verName() + ". Download and install the latest version?"),
+                13.5f, CardUi.SUB, false);
+        msg.setLineSpacing(CardUi.dp(this, 3), 1f);
+        box.addView(msg);
+        CardUi.margin(msg, this, 0, 10, 0, 0);
+
+        LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        final TextView upd = CardUi.button(this, L10n.s("更新", "Update"), true);
+        final TextView cancel = CardUi.button(this, L10n.s("取消", "Cancel"), false);
+        LinearLayout.LayoutParams l1 = new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        l1.rightMargin = CardUi.dp(this, 6);
+        btnRow.addView(upd, l1);
+        LinearLayout.LayoutParams l2 = new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        l2.leftMargin = CardUi.dp(this, 6);
+        btnRow.addView(cancel, l2);
+        box.addView(btnRow);
+        CardUi.margin(btnRow, this, 0, 18, 0, 0);
+
+        TextView retry = CardUi.text(this, L10n.s("重新尝试安装", "Retry install"), 12, CardUi.SUB, false);
+        retry.setGravity(Gravity.CENTER);
+        retry.setPadding(CardUi.dp(this, 6), CardUi.dp(this, 8),
+                CardUi.dp(this, 6), CardUi.dp(this, 2));
+        box.addView(retry);
+        CardUi.margin(retry, this, 0, 4, 0, 0);
+
+        final AlertDialog dlg = new AlertDialog.Builder(this).setView(box).create();
+        upd.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                dlg.dismiss();
+                startToolboxUpdateDownload(info);
+            }
+        });
+        cancel.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); }
+        });
+        retry.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                dlg.dismiss();
+                installDownloadedToolboxUpdate();
+            }
+        });
+        dlg.setOnDismissListener(new DialogInterface.OnDismissListener() {
+            @Override public void onDismiss(DialogInterface d) { updateDialogShowing = false; }
+        });
+        dlg.show();
+    }
+
+    private void startToolboxUpdateDownload(final LinksRepo.ReleaseInfo info) {
+        if (info == null || info.assetUrl == null || info.assetUrl.length() == 0) {
+            Toast.makeText(this, L10n.s("没有可下载的更新包", "No update package to download"),
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (updateDownloading) {
+            Toast.makeText(this, L10n.s("正在下载更新…", "Update download already running…"),
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (!hasManageStorage()) {
+            Toast.makeText(this, L10n.s("请先授予「所有文件访问权限」",
+                    "Please grant All files access first"), Toast.LENGTH_LONG).show();
+            ensurePermission();
+            return;
+        }
+        updateDownloading = true;
+        final File dir = downloadDir();
+        dir.mkdirs();
+        final ProgressDialog pd = new ProgressDialog(this);
+        pd.setMessage(L10n.s("正在下载更新…", "Downloading update…"));
+        pd.setProgressStyle(ProgressDialog.STYLE_HORIZONTAL);
+        pd.setMax(100);
+        pd.setCancelable(false);
+        pd.show();
+        PackDownloader.download(info.assetUrl, dir, new PackDownloader.Callback() {
+            @Override public void onProgress(final long done, final long total, final float fraction) {
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        if (!pd.isShowing()) return;
+                        if (fraction >= 0f) {
+                            pd.setProgress((int) (fraction * 100));
+                            pd.setMessage(L10n.s("正在下载更新… ", "Downloading update… ")
+                                    + (int) (fraction * 100) + "%");
+                        }
+                    }
+                });
+            }
+
+            @Override public void onDone(final boolean ok, final String message, final String path) {
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        updateDownloading = false;
+                        if (pd.isShowing()) pd.dismiss();
+                        if (ok && path != null) {
+                            lastUpdateApk = new File(path);
+                            getSharedPreferences("mgctoolbox", MODE_PRIVATE).edit()
+                                    .putString("update_apk_path", path).apply();
+                            Toast.makeText(MainActivity.this,
+                                    L10n.s("下载完成，正在打开安装器…", "Download complete, opening installer…"),
+                                    Toast.LENGTH_SHORT).show();
+                            installToolboxApk(lastUpdateApk);
+                        } else {
+                            Toast.makeText(MainActivity.this, message == null ? "" : message,
+                                    Toast.LENGTH_LONG).show();
+                        }
+                        updateUpdatePageUi();
+                    }
+                });
+            }
+        });
+    }
+
+    private File findDownloadedToolboxUpdate() {
+        if (lastUpdateApk != null && lastUpdateApk.exists() && lastUpdateApk.isFile()) return lastUpdateApk;
+        String saved = getSharedPreferences("mgctoolbox", MODE_PRIVATE)
+                .getString("update_apk_path", "");
+        if (saved != null && saved.length() > 0) {
+            File f = new File(saved);
+            if (f.exists() && f.isFile()) return f;
+        }
+        File dir = downloadDir();
+        File best = null;
+        if (dir.isDirectory()) {
+            File[] fs = dir.listFiles();
+            if (fs != null) {
+                for (int i = 0; i < fs.length; i++) {
+                    File f = fs[i];
+                    if (!f.isFile()) continue;
+                    String n = f.getName().toLowerCase(Locale.US);
+                    if (n.startsWith("mgctoolbox-") && n.endsWith(".apk")) {
+                        if (best == null || f.lastModified() > best.lastModified()) best = f;
+                    }
+                }
+            }
+        }
+        return best;
+    }
+
+    private void installDownloadedToolboxUpdate() {
+        File f = findDownloadedToolboxUpdate();
+        if (f == null) {
+            Toast.makeText(this, L10n.s("还没有下载好的更新包", "No downloaded update package yet"),
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        installToolboxApk(f);
+    }
+
+    private void installToolboxApk(File apk) {
+        if (apk == null || !apk.exists()) {
+            Toast.makeText(this, L10n.s("更新包不存在", "Update package not found"),
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
+            new AlertDialog.Builder(this)
+                    .setTitle(L10n.s("需要安装权限", "Install permission required"))
+                    .setMessage(L10n.s("请允许本应用安装未知应用，然后回来点击「重新尝试安装」。",
+                            "Please allow installing unknown apps, then tap Retry install again."))
+                    .setPositiveButton(L10n.s("去设置", "Settings"), new DialogInterface.OnClickListener() {
+                        @Override public void onClick(DialogInterface d, int w) {
+                            try {
+                                Intent i = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                        Uri.parse("package:" + getPackageName()));
+                                startActivityForResult(i, REQ_INSTALL_PERMISSION);
+                            } catch (Exception e) {
+                                Toast.makeText(MainActivity.this, e.getMessage(), Toast.LENGTH_LONG).show();
+                            }
+                        }
+                    })
+                    .setNegativeButton(L10n.s("取消", "Cancel"), null)
+                    .show();
+            return;
+        }
+        try {
+            Uri uri = ApkProvider.uriFor(this, apk);
+            Intent i = new Intent(Intent.ACTION_VIEW);
+            i.setDataAndType(uri, "application/vnd.android.package-archive");
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        } catch (Exception e) {
+            Toast.makeText(this, L10n.s("打开安装器失败: ", "Failed to open installer: ") + e.getMessage(),
+                    Toast.LENGTH_LONG).show();
+        }
     }
 
     /** 关于页（参考星链）：应用图标 + 名称/版本 + 说明 + GitHub 仓库（SVG 图标，点击跳转）。 */

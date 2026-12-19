@@ -60,7 +60,7 @@ public final class LinksRepo {
 
     private LinksRepo() { }
 
-    /** 获取 GitHub 仓库最新 Release 及其补丁 zip 资产下载链接。 */
+    /** 获取 MGCModpack 仓库最新 Release 及其补丁 zip 资产下载链接。 */
     public static void fetchLatestRelease(final ReleaseCallback cb) {
         new Thread(new Runnable() {
             public void run() {
@@ -103,6 +103,50 @@ public final class LinksRepo {
                 }
             }
         }, "mgc-latest-release").start();
+    }
+
+    /** 获取工具箱子仓库（MGCModpack-Toolbox）最新 Release 及其 APK 资产链接。 */
+    public static void fetchLatestToolboxRelease(final ReleaseCallback cb) {
+        new Thread(new Runnable() {
+            public void run() {
+                try {
+                    String json = httpGet("https://api.github.com/repos/aWinHimOP/MGCModpack-Toolbox/releases/latest");
+                    Map<String, Object> root = SimpleJson.obj(SimpleJson.parse(json));
+                    if (root == null) {
+                        cb.onDone(null, L10n.s("返回内容解析失败", "Bad release response"));
+                        return;
+                    }
+                    ReleaseInfo info = new ReleaseInfo();
+                    info.tag = SimpleJson.str(root, "tag_name", "");
+                    info.name = SimpleJson.str(root, "name", "");
+                    List<Object> assets = SimpleJson.arr(root.get("assets"));
+                    if (assets != null) {
+                        Map<String, Object> pick = null;
+                        for (int i = 0; i < assets.size(); i++) {
+                            Map<String, Object> a = SimpleJson.obj(assets.get(i));
+                            if (a == null) continue;
+                            String an = SimpleJson.str(a, "name", "");
+                            if (an.toLowerCase(Locale.US).endsWith(".apk")) {
+                                pick = a;
+                                break;
+                            }
+                        }
+                        if (pick != null) {
+                            info.assetName = SimpleJson.str(pick, "name", "");
+                            info.assetUrl = SimpleJson.str(pick, "browser_download_url", "");
+                            info.assetSize = SimpleJson.num(pick, "size", 0);
+                        }
+                    }
+                    if (info.tag.length() == 0 || info.assetUrl.length() == 0) {
+                        cb.onDone(null, L10n.s("最新 Release 没有找到 APK 资产", "No APK asset in latest release"));
+                    } else {
+                        cb.onDone(info, null);
+                    }
+                } catch (Exception e) {
+                    cb.onDone(null, e.getClass().getSimpleName() + ": " + e.getMessage());
+                }
+            }
+        }, "mgc-toolbox-release").start();
     }
 
     /** 测试 GitHub Pages 连通性：请求 index.json，返回耗时与结果。 */
