@@ -7,6 +7,7 @@ import android.content.DialogInterface;
 import android.content.Intent;
 import android.database.Cursor;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -20,6 +21,7 @@ import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -1718,6 +1720,7 @@ public class MainActivity extends Activity {
     private void buildSettings(LinearLayout col) {
         if (settingsSub == 1) buildLanguagePage(col);
         else if (settingsSub == 2) buildFilesPage(col);
+        else if (settingsSub == 3) buildAboutPage(col);
         else buildSettingsIndex(col);
     }
 
@@ -1743,6 +1746,17 @@ public class MainActivity extends Activity {
                     }
                 });
         card.addView(langRow);
+        card.addView(CardUi.divider(this));
+        LinearLayout aboutRow = CardUi.row(this, Icons.INFO,
+                L10n.s("关于", "About"),
+                L10n.s("版本信息与 GitHub 仓库", "Version info & GitHub repository"), true,
+                new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        settingsSub = 3;
+                        renderContent();
+                    }
+                });
+        card.addView(aboutRow);
         col.addView(card, CardUi.cardLp(this));
     }
 
@@ -1798,6 +1812,109 @@ public class MainActivity extends Activity {
         if (L10n.MODE_EN.equals(mode)) return "English";
         String resolved = L10n.isZh() ? "简体中文" : "English";
         return L10n.s("跟随系统", "Follow system") + " (" + resolved + ")";
+    }
+
+    /** 关于页（参考星链）：应用图标 + 名称/版本 + 说明 + GitHub 仓库（SVG 图标，点击跳转）。 */
+    private void buildAboutPage(LinearLayout col) {
+        col.addView(buildSubHeader(L10n.s("关于", "About"), new Runnable() {
+            @Override public void run() {
+                settingsSub = 0;
+                renderContent();
+            }
+        }));
+
+        LinearLayout card = CardUi.card(this);
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setPadding(CardUi.dp(this, 18), CardUi.dp(this, 18),
+                CardUi.dp(this, 18), CardUi.dp(this, 18));
+        ImageView ico = new ImageView(this);
+        Drawable icon = CardUi.appIcon(this);
+        if (icon != null) ico.setImageDrawable(icon);
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(
+                CardUi.dp(this, 48), CardUi.dp(this, 48));
+        ilp.rightMargin = CardUi.dp(this, 14);
+        top.addView(ico, ilp);
+        LinearLayout nameBox = new LinearLayout(this);
+        nameBox.setOrientation(LinearLayout.VERTICAL);
+        nameBox.addView(CardUi.text(this, L10n.s("MGCModpack工具箱", "MGCModpack Toolbox"),
+                18, CardUi.TEXT, true));
+        TextView ver = CardUi.text(this,
+                L10n.s("版本 v", "Version v") + verName(), 12.5f, CardUi.SUB, false);
+        ver.setPadding(0, CardUi.dp(this, 3), 0, 0);
+        nameBox.addView(ver);
+        top.addView(nameBox);
+        card.addView(top);
+        card.addView(CardUi.dividerFull(this));
+
+        TextView desc = CardUi.text(this, L10n.s(
+                "在手机上把 1.9.2 原版 APK 与补丁 zip 合成签名、管理本地地图/Mod 开关、"
+                        + "从 GitHub Pages 拉取云端链接与下载补丁 zip，以及查看主页设备信息。"
+                        + "纯 Java 自研，MIT 协议，零第三方依赖。",
+                "Merge & sign the 1.9.2 base APK with a patch zip on-device, toggle local "
+                        + "maps/mods, browse GitHub Pages cloud links & download patch zips, "
+                        + "and view device info. Pure Java, MIT, zero third-party dependencies."),
+                13, CardUi.SUB, false);
+        desc.setLineSpacing(CardUi.dp(this, 3), 1f);
+        desc.setPadding(CardUi.dp(this, 18), CardUi.dp(this, 14),
+                CardUi.dp(this, 18), CardUi.dp(this, 18));
+        card.addView(desc);
+        card.addView(CardUi.dividerFull(this));
+
+        LinearLayout gh = new LinearLayout(this);
+        gh.setOrientation(LinearLayout.HORIZONTAL);
+        gh.setGravity(Gravity.CENTER_VERTICAL);
+        gh.setPadding(CardUi.dp(this, 18), CardUi.dp(this, 14),
+                CardUi.dp(this, 14), CardUi.dp(this, 14));
+        IconView gi = new IconView(this, Icons.GITHUB, CardUi.TEXT);
+        gi.setBoxRatio(0.82f);
+        LinearLayout.LayoutParams gilp = new LinearLayout.LayoutParams(
+                CardUi.dp(this, 24), CardUi.dp(this, 24));
+        gilp.rightMargin = CardUi.dp(this, 14);
+        gh.addView(gi, gilp);
+        LinearLayout mid = new LinearLayout(this);
+        mid.setOrientation(LinearLayout.VERTICAL);
+        mid.addView(CardUi.text(this, L10n.s("GitHub 仓库", "GitHub repository"),
+                15.5f, CardUi.TEXT, true));
+        TextView url = CardUi.text(this, "github.com/aWinHimOP/MGCModpack-Toolbox",
+                12.5f, CardUi.SUB, false);
+        url.setPadding(0, CardUi.dp(this, 3), 0, 0);
+        mid.addView(url);
+        gh.addView(mid, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        IconView ch = new IconView(this, Icons.CHEVRON_RIGHT, 0xFFB4BAC4);
+        ch.setBoxRatio(0.72f);
+        LinearLayout.LayoutParams chlp = new LinearLayout.LayoutParams(
+                CardUi.dp(this, 20), CardUi.dp(this, 20));
+        chlp.leftMargin = CardUi.dp(this, 8);
+        gh.addView(ch, chlp);
+        gh.setBackground(CardUi.tapBg(this, 0f));
+        gh.setClickable(true);
+        gh.setFocusable(true);
+        gh.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { openGitHubRepo(); }
+        });
+        card.addView(gh);
+        col.addView(card, CardUi.cardLp(this));
+    }
+
+    private String verName() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Throwable t) {
+            return "?";
+        }
+    }
+
+    private void openGitHubRepo() {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW,
+                    Uri.parse("https://github.com/aWinHimOP/MGCModpack-Toolbox")));
+        } catch (Exception e) {
+            Toast.makeText(this, L10n.s("没有可用的浏览器", "No browser available"),
+                    Toast.LENGTH_LONG).show();
+        }
     }
 
     private void buildLanguagePage(LinearLayout col) {

@@ -49,6 +49,7 @@ public final class Icons {
     public static final int DOWNLOAD = 26;       // 下载
     public static final int GLOBE = 27;          // 语言
     public static final int FILE = 28;           // 文件
+    public static final int GITHUB = 29;         // GitHub（SVG path）
 
     private Icons() { }
 
@@ -303,6 +304,10 @@ public final class Icons {
                 line(c, p, 14f, 8f, 19f, 8f);
                 break;
             }
+            case GITHUB:
+                p.setStyle(Paint.Style.FILL);
+                c.drawPath(githubPath(), p);
+                break;
             default:
                 break;
         }
@@ -375,6 +380,142 @@ public final class Icons {
         p.moveTo(x + dx - dy * 0.72f, y + dy + dx * 0.72f);
         p.lineTo(x, y);
         p.lineTo(x + dx + dy * 0.72f, y + dy - dx * 0.72f);
+        return p;
+    }
+
+    // ── SVG path（GitHub 图标用）──────────────────────────────
+
+    private static Path githubSvgPath;
+
+    /** GitHub 官方 mark 的 SVG path（24×24），直接按 SVG path 指令解析成 Android Path。 */
+    private static Path githubPath() {
+        if (githubSvgPath != null) return githubSvgPath;
+        String d = "M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385"
+                + ".6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61"
+                + "-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729"
+                + " 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998"
+                + ".108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38"
+                + " 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23"
+                + ".96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23"
+                + " 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61"
+                + "-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286"
+                + " 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12";
+        githubSvgPath = parseSvgPath(d);
+        return githubSvgPath;
+    }
+
+    private static Path parseSvgPath(String d) {
+        java.util.ArrayList<String> tokens = new java.util.ArrayList<String>();
+        int i = 0, n = d.length();
+        while (i < n) {
+            char ch = d.charAt(i);
+            if (Character.isLetter(ch)) {
+                tokens.add(String.valueOf(ch));
+                i++;
+            } else if (ch == '-' || ch == '+' || ch == '.' || (ch >= '0' && ch <= '9')) {
+                int st = i;
+                boolean seenDot = false;
+                if (ch == '-' || ch == '+') i++;
+                while (i < n) {
+                    char c2 = d.charAt(i);
+                    if (c2 >= '0' && c2 <= '9') {
+                        i++;
+                    } else if (c2 == '.' && !seenDot) {
+                        seenDot = true;
+                        i++;
+                    } else {
+                        break;
+                    }
+                }
+                tokens.add(d.substring(st, i));
+            } else {
+                i++;
+            }
+        }
+        Path p = new Path();
+        float cx = 0, cy = 0, sx = 0, sy = 0;
+        float lastCtrlX = 0, lastCtrlY = 0;
+        char lastCmd = 0;
+        char cmd = 0;
+        int ti = 0;
+        while (ti < tokens.size()) {
+            String tk = tokens.get(ti);
+            if (tk.length() == 1 && Character.isLetter(tk.charAt(0))) {
+                cmd = tk.charAt(0);
+                ti++;
+                if (cmd == 'Z' || cmd == 'z') {
+                    p.close();
+                    cx = sx;
+                    cy = sy;
+                    lastCmd = cmd;
+                    continue;
+                }
+            }
+            if (cmd == 0) break;
+            try {
+                if (cmd == 'M' || cmd == 'm') {
+                    float x = Float.parseFloat(tokens.get(ti++));
+                    float y = Float.parseFloat(tokens.get(ti++));
+                    if (cmd == 'm') { x += cx; y += cy; }
+                    p.moveTo(x, y);
+                    cx = x; cy = y; sx = x; sy = y;
+                    lastCmd = cmd;
+                    cmd = (cmd == 'M') ? 'L' : 'l';
+                } else if (cmd == 'L' || cmd == 'l') {
+                    float x = Float.parseFloat(tokens.get(ti++));
+                    float y = Float.parseFloat(tokens.get(ti++));
+                    if (cmd == 'l') { x += cx; y += cy; }
+                    p.lineTo(x, y);
+                    cx = x; cy = y;
+                    lastCmd = cmd;
+                } else if (cmd == 'H' || cmd == 'h') {
+                    float x = Float.parseFloat(tokens.get(ti++));
+                    if (cmd == 'h') x += cx;
+                    p.lineTo(x, cy);
+                    cx = x;
+                    lastCmd = cmd;
+                } else if (cmd == 'V' || cmd == 'v') {
+                    float y = Float.parseFloat(tokens.get(ti++));
+                    if (cmd == 'v') y += cy;
+                    p.lineTo(cx, y);
+                    cy = y;
+                    lastCmd = cmd;
+                } else if (cmd == 'C' || cmd == 'c') {
+                    float x1 = Float.parseFloat(tokens.get(ti++));
+                    float y1 = Float.parseFloat(tokens.get(ti++));
+                    float x2 = Float.parseFloat(tokens.get(ti++));
+                    float y2 = Float.parseFloat(tokens.get(ti++));
+                    float x = Float.parseFloat(tokens.get(ti++));
+                    float y = Float.parseFloat(tokens.get(ti++));
+                    if (cmd == 'c') {
+                        x1 += cx; y1 += cy; x2 += cx; y2 += cy; x += cx; y += cy;
+                    }
+                    p.cubicTo(x1, y1, x2, y2, x, y);
+                    lastCtrlX = x2; lastCtrlY = y2;
+                    cx = x; cy = y;
+                    lastCmd = cmd;
+                } else if (cmd == 'S' || cmd == 's') {
+                    float x2 = Float.parseFloat(tokens.get(ti++));
+                    float y2 = Float.parseFloat(tokens.get(ti++));
+                    float x = Float.parseFloat(tokens.get(ti++));
+                    float y = Float.parseFloat(tokens.get(ti++));
+                    if (cmd == 's') { x2 += cx; y2 += cy; x += cx; y += cy; }
+                    float x1 = cx, y1 = cy;
+                    if (lastCmd == 'C' || lastCmd == 'c' || lastCmd == 'S' || lastCmd == 's') {
+                        x1 = 2 * cx - lastCtrlX;
+                        y1 = 2 * cy - lastCtrlY;
+                    }
+                    p.cubicTo(x1, y1, x2, y2, x, y);
+                    lastCtrlX = x2; lastCtrlY = y2;
+                    cx = x; cy = y;
+                    lastCmd = cmd;
+                } else {
+                    ti++;
+                }
+            } catch (Exception e) {
+                ti++;
+            }
+        }
         return p;
     }
 

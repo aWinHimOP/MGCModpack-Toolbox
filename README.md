@@ -10,7 +10,7 @@
 
 ## 下载
 
-- **GitHub Releases**：<https://github.com/aWinHimOP/MGCModpack-Toolbox/releases/latest>（最新 `MGCToolbox-1.1.apk`）
+- **GitHub Releases**：<https://github.com/aWinHimOP/MGCModpack-Toolbox/releases/latest>（最新 `MGCToolbox-1.2.apk`）
 - 仓库内预编译包：[`apk/MGCToolbox.apk`](apk/MGCToolbox.apk)（与 Releases 同一版本，直接安装即可）
 
 ## 许可证与依赖
